@@ -67,5 +67,73 @@ int run_parser_tests() {
         CHECK(diagnostics.has_errors());
     }
 
+    {
+        // The canonical TempleOS program: no main(), a string statement and a
+        // bare call to Main at top level.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "U0 Main() { \"Hello, TempleOS!\"; }\nMain;", diagnostics);
+        CHECK(!diagnostics.has_errors());
+        CHECK(program.functions.size() == 1);
+        CHECK(program.top_level.size() == 1);
+        if (!program.top_level.empty()) {
+            CHECK(program.top_level[0]->kind == holycc::StmtKind::Expr);
+        }
+
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("__holycc_top_level:") != std::string::npos);
+        CHECK(assembly.find("call __holycc_top_level") != std::string::npos);
+        CHECK(assembly.find("call Main") != std::string::npos);
+        CHECK(assembly.find("call PutS") != std::string::npos);
+    }
+
+    {
+        // Implicit Print with arguments, and a lone char literal statement.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "U0 Main() { \"%ld\\n\", 42; '*'; }\nMain;", diagnostics);
+        CHECK(!diagnostics.has_errors());
+        const holycc::Stmt* body = program.functions[0]->body.get();
+        CHECK(body != nullptr);
+        if (body != nullptr && body->stmts.size() == 2) {
+            CHECK(body->stmts[0]->kind == holycc::StmtKind::Print);
+            CHECK(body->stmts[0]->args.size() == 1);
+            CHECK(body->stmts[1]->kind == holycc::StmtKind::Expr);
+        } else {
+            CHECK(false);
+        }
+
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("call Print") != std::string::npos);
+        CHECK(assembly.find("call PutChar") != std::string::npos);
+    }
+
+    {
+        // A bare function name in statement position calls it with no arguments.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program =
+            parse_source("U0 Greet() { PutS(\"hi\"); }\nGreet;", diagnostics);
+        CHECK(!diagnostics.has_errors());
+        CHECK(program.top_level.size() == 1);
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("call Greet") != std::string::npos);
+    }
+
+    {
+        // Main is not called implicitly: only top-level code runs.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source("U0 Main() { }\n", diagnostics);
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("call Main") == std::string::npos);
+    }
+
     return 0;
 }

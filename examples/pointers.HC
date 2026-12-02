@@ -12,3 +12,5 @@ U0 Main() {
     }
     Printf("sum=%ld\n", sum);
 }
+
+Main;

@@ -11,3 +11,5 @@ U0 Main() {
         Printf("%ld\n", Fib(i));
     }
 }
+
+Main;

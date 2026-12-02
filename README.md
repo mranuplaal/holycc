@@ -20,7 +20,6 @@ $ ./fib
 21
 34
 ```
-
 ## Build
 
 Requires CMake 3.20+, a C++20 compiler, `nasm` and `gcc`.
@@ -61,10 +60,30 @@ U0 Main() {
         Printf("%ld\n", Fib(i));
     }
 }
+
+Main;
+```
+
+HolyC has no implicit `main()`. A file is a script: statements outside
+functions run at start-up, in order. `Main` is an ordinary function, so it only
+runs when called — `Main;` is the idiomatic last line.
+
+Other HolyC forms that work here:
+
+```c
+U0 Demo() {
+    "Hello, TempleOS!\n";          // a string statement prints it
+    "%ld apples\n", 42;            // a string with arguments is Print
+    '*';                           // a lone char goes to PutChars
+}
+
+Demo;                              // a bare name calls a no-argument function
 ```
 
 Supported:
 
+- Top-level statements executed in order, including implicit prints and bare
+  calls to no-argument functions.
 - Types: `U0`, `Bool`, `I8`/`I16`/`I32`/`I64`, `U8`/`U16`/`U32`/`U64`,
   pointers (`I64*`), fixed arrays (`U8 buffer[16]`).
 - Functions: definitions and prototypes, recursion, up to 6 parameters.
@@ -74,10 +93,11 @@ Supported:
   short-circuit `&&`/`||`, assignment and compound assignment, `++`/`--`,
   casts, `sizeof`, `&`/`*`, indexing, calls.
 - Globals with integer constant initializers.
-- Runtime: `Printf`, `PutS`, `PutI64`, `PutChar`, `Malloc`, `Free`, `Exit`.
+- Runtime: `Print`, `Printf`, `PutS`, `PutI64`, `PutChar`, `Malloc`, `Free`,
+  `Exit`. `Print` and `Printf` are aliases for C `printf`.
 
 Not supported yet: `F64`, classes, unions, macros, `switch`, JIT, TempleOS
-graphics and syscalls, variadic user functions, structs.
+graphics and syscalls, variadic user functions, structs, default arguments.
 
 ## How it works
 
@@ -93,7 +113,8 @@ graphics and syscalls, variadic user functions, structs.
    directory, runs `nasm -f elf64`, then `gcc -no-pie` to produce the
    executable.
 
-A `main` shim calls the HolyC `Main()` and returns 0.
+A `main` shim calls `__holycc_top_level`, the function holding the file's
+top-level statements, and returns 0. There is no implicit `Main` call.
 
 ## Layout
 

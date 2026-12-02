@@ -9,3 +9,5 @@ U0 Main() {
     p[5] = 0;
     Printf("%s\n", p);
 }
+
+Main;

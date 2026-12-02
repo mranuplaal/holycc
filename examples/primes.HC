@@ -23,3 +23,5 @@ U0 Main() {
     }
     Printf("\n%ld primes\n", count);
 }
+
+Main;

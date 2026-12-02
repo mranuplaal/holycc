@@ -176,6 +176,13 @@ Program Parser::parse_program() {
 }
 
 void Parser::parse_top_level(Program& program) {
+    // HolyC files are scripts: anything that is not a declaration is a
+    // top-level statement, executed in order before the program exits.
+    if (!is_type_token(peek().kind)) {
+        program.top_level.push_back(parse_statement());
+        return;
+    }
+
     Type type = parse_type();
     const Token& name = consume(TokenKind::Identifier, "a name");
 
@@ -275,6 +282,20 @@ std::unique_ptr<Stmt> Parser::parse_statement() {
     }
     if (is_type_token(peek().kind)) {
         return parse_local_declaration();
+    }
+    // HolyC: a string literal in statement position is an implicit Print.
+    // `"fmt", a, b;` prints through the format string with the given arguments.
+    if (check(TokenKind::StringLiteral)) {
+        const Token& token = advance_token();
+        auto stmt = make_stmt(StmtKind::Print, token.loc);
+        auto fmt = make_expr(ExprKind::Str, token.loc);
+        fmt->text = token.text;
+        stmt->expr = std::move(fmt);
+        while (match(TokenKind::Comma)) {
+            stmt->args.push_back(parse_assignment());
+        }
+        consume(TokenKind::Semicolon, "';'");
+        return stmt;
     }
 
     auto stmt = make_stmt(StmtKind::Expr, peek().loc);

@@ -9,3 +9,5 @@ U0 Main() {
     Printf("%ld\n", Bump(3));
     Printf("%ld\n", counter);
 }
+
+Main;

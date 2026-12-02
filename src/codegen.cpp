@@ -38,6 +38,8 @@ void CodeGenerator::error(SourceLoc loc, const std::string& message) {
 }
 
 void CodeGenerator::collect() {
+    // Print is the TempleOS name; our runtime maps it to printf.
+    functions_["Print"] = FunctionInfo{Type{BaseType::I64, 0, 0}, {}, true, true};
     functions_["Printf"] = FunctionInfo{Type{BaseType::I64, 0, 0}, {}, true, true};
     functions_["PutS"] = FunctionInfo{Type{BaseType::Void, 0, 0},
                                       {Type{BaseType::U8, 1, 0}}, false, true};
@@ -74,12 +76,8 @@ void CodeGenerator::collect() {
         functions_[function->name] = info;
     }
 
-    const auto main_function = functions_.find("Main");
-    if (main_function == functions_.end()) {
-        error(SourceLoc{}, "program must define a 'U0 Main()' function");
-    } else if (!main_function->second.params.empty()) {
-        error(SourceLoc{}, "Main must not take parameters");
-    }
+    // HolyC has no main(): code outside functions runs at start-up, in order.
+    // A file may define Main and call it with `Main;`, but nothing is implicit.
 }
 
 void CodeGenerator::emit_global(const GlobalDecl& global) {
@@ -206,9 +204,24 @@ void CodeGenerator::emit_function(FunctionDecl& function) {
 void CodeGenerator::emit_main_shim() {
     text_ << "global main\nmain:\n";
     text_ << "  push rbp\n  mov rbp, rsp\n";
-    text_ << "  call Main\n";
+    text_ << "  call __holycc_top_level\n";
     text_ << "  xor eax, eax\n";
     text_ << "  pop rbp\n  ret\n";
+}
+
+void CodeGenerator::emit_top_level() {
+    FunctionDecl script;
+    script.name = "__holycc_top_level";
+    script.return_type = Type{BaseType::Void, 0, 0};
+    script.loc = program_.top_level.empty() ? SourceLoc{} : program_.top_level.front()->loc;
+
+    auto body = std::make_unique<Stmt>();
+    body->kind = StmtKind::Block;
+    body->loc = script.loc;
+    body->stmts = std::move(program_.top_level);
+    script.body = std::move(body);
+
+    emit_function(script);
 }
 
 void CodeGenerator::emit_stmt(Stmt* stmt) {
@@ -222,9 +235,28 @@ void CodeGenerator::emit_stmt(Stmt* stmt) {
 
     case StmtKind::Expr:
         if (stmt->expr) {
-            emit_expr(stmt->expr.get());
+            emit_expr_statement(stmt->expr.get());
         }
         break;
+
+    case StmtKind::Print: {
+        Expr call;
+        call.kind = ExprKind::Call;
+        call.loc = stmt->loc;
+        if (stmt->args.empty()) {
+            // No arguments: print the literal itself, no format interpretation.
+            call.name = "PutS";
+            call.args.push_back(std::move(stmt->expr));
+        } else {
+            call.name = "Print";
+            call.args.push_back(std::move(stmt->expr));
+            for (auto& arg : stmt->args) {
+                call.args.push_back(std::move(arg));
+            }
+        }
+        emit_call(&call);
+        break;
+    }
 
     case StmtKind::Decl: {
         scopes_.back()[stmt->decl_name] = VarInfo{stmt->decl_type, stmt->offset, false};
@@ -655,14 +687,48 @@ void CodeGenerator::emit_call(const Expr* expr) {
     }
 
     text_ << "  xor eax, eax\n";
+    emit_direct_call(expr->name);
+}
+
+void CodeGenerator::emit_direct_call(const std::string& name) {
     const bool misaligned = (stack_depth_ % 2) != 0;
     if (misaligned) {
         text_ << "  sub rsp, 8\n";
     }
-    text_ << "  call " << expr->name << "\n";
+    text_ << "  call " << name << "\n";
     if (misaligned) {
         text_ << "  add rsp, 8\n";
     }
+}
+
+void CodeGenerator::emit_expr_statement(const Expr* expr) {
+    // HolyC: a char literal all alone is sent to PutChars().
+    if (expr->kind == ExprKind::Char) {
+        Expr call;
+        call.kind = ExprKind::Call;
+        call.loc = expr->loc;
+        call.name = "PutChar";
+        auto arg = std::make_unique<Expr>();
+        arg->kind = ExprKind::Char;
+        arg->loc = expr->loc;
+        arg->int_value = expr->int_value;
+        call.args.push_back(std::move(arg));
+        emit_call(&call);
+        return;
+    }
+
+    // HolyC: a function with no arguments can be called as a bare name.
+    if (expr->kind == ExprKind::Var && lookup(expr->name) == nullptr &&
+        functions_.count(expr->name) != 0) {
+        Expr call;
+        call.kind = ExprKind::Call;
+        call.loc = expr->loc;
+        call.name = expr->name;
+        emit_call(&call);
+        return;
+    }
+
+    emit_expr(expr);
 }
 
 void CodeGenerator::emit_inc_dec(const Expr* expr, bool increment, bool is_prefix) {
@@ -811,6 +877,7 @@ std::string CodeGenerator::generate() {
     for (const auto& global : program_.globals) {
         emit_global(*global);
     }
+    emit_top_level();
     for (auto& function : program_.functions) {
         if (function->body) {
             emit_function(*function);
@@ -824,7 +891,7 @@ std::string CodeGenerator::generate() {
 
     std::ostringstream out;
     out << "default rel\n\n";
-    out << "extern Printf\nextern PutS\nextern PutI64\nextern PutChar\n";
+    out << "extern Printf\nextern Print\nextern PutS\nextern PutI64\nextern PutChar\n";
     out << "extern Malloc\nextern Free\nextern Exit\n\n";
     out << "section .text\n" << text_.str() << "\n";
     out << "section .data\n" << data_.str() << "\n";

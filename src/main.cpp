@@ -24,6 +24,7 @@ extern free
 extern exit
 
 global Printf
+global Print
 global PutS
 global PutI64
 global PutChar
@@ -34,6 +35,9 @@ global Exit
 section .text
 
 Printf:
+    jmp printf
+
+Print:
     jmp printf
 
 Malloc:

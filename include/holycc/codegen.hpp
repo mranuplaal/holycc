@@ -34,12 +34,15 @@ private:
     void collect();
     void emit_function(FunctionDecl& function);
     void emit_global(const GlobalDecl& global);
+    void emit_top_level();
     void emit_main_shim();
 
     void assign_offsets(Stmt* stmt);
     void emit_stmt(Stmt* stmt);
 
     void emit_expr(const Expr* expr);
+    void emit_expr_statement(const Expr* expr);
+    void emit_direct_call(const std::string& name);
     void emit_address(const Expr* expr);
     void emit_binary(const Expr* expr);
     void emit_assign(const Expr* expr);

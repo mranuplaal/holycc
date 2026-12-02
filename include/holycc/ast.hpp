@@ -82,7 +82,7 @@ struct Expr {
 };
 
 enum class StmtKind {
-    Block, Expr, Decl, If, While, For, DoWhile, Break, Continue, Return, Empty
+    Block, Expr, Decl, Print, If, While, For, DoWhile, Break, Continue, Return, Empty
 };
 
 struct Stmt {
@@ -95,6 +95,9 @@ struct Stmt {
     std::unique_ptr<Expr> cond;
     std::unique_ptr<Expr> step;
     std::unique_ptr<Expr> init_expr;
+
+    // Arguments of a HolyC implicit print: `"fmt", a, b;`
+    std::vector<std::unique_ptr<Expr>> args;
 
     std::unique_ptr<Stmt> init;
     std::unique_ptr<Stmt> then_branch;
@@ -124,6 +127,7 @@ struct GlobalDecl {
 struct Program {
     std::vector<std::unique_ptr<FunctionDecl>> functions;
     std::vector<std::unique_ptr<GlobalDecl>> globals;
+    std::vector<std::unique_ptr<Stmt>> top_level;
 };
 
 } // namespace holycc
