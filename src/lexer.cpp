@@ -24,6 +24,15 @@ bool is_ident_char(char c) {
 
 TokenKind keyword_kind(const std::string& text) {
     if (text == "U0") return TokenKind::KwU0;
+    if (text == "auto") return TokenKind::KwAuto;
+    if (text == "class") return TokenKind::KwClass;
+    if (text == "union") return TokenKind::KwUnion;
+    if (text == "struct") return TokenKind::KwStruct;
+    if (text == "extern") return TokenKind::KwExtern;
+    if (text == "static") return TokenKind::KwStatic;
+    if (text == "public") return TokenKind::KwPublic;
+    if (text == "private") return TokenKind::KwPrivate;
+    if (text == "asm") return TokenKind::KwAsm;
     if (text == "I8") return TokenKind::KwI8;
     if (text == "I16") return TokenKind::KwI16;
     if (text == "I32") return TokenKind::KwI32;
@@ -39,6 +48,10 @@ TokenKind keyword_kind(const std::string& text) {
     if (text == "while") return TokenKind::KwWhile;
     if (text == "for") return TokenKind::KwFor;
     if (text == "do") return TokenKind::KwDo;
+    if (text == "switch") return TokenKind::KwSwitch;
+    if (text == "case") return TokenKind::KwCase;
+    if (text == "default") return TokenKind::KwDefault;
+    if (text == "goto") return TokenKind::KwGoto;
     if (text == "break") return TokenKind::KwBreak;
     if (text == "continue") return TokenKind::KwContinue;
     if (text == "return") return TokenKind::KwReturn;
@@ -53,6 +66,7 @@ const char* token_kind_name(TokenKind kind) {
     case TokenKind::End: return "end of file";
     case TokenKind::Identifier: return "identifier";
     case TokenKind::IntLiteral: return "integer literal";
+    case TokenKind::FloatLiteral: return "float literal";
     case TokenKind::StringLiteral: return "string literal";
     case TokenKind::CharLiteral: return "character literal";
     case TokenKind::LParen: return "'('";
@@ -63,7 +77,12 @@ const char* token_kind_name(TokenKind kind) {
     case TokenKind::RBracket: return "']'";
     case TokenKind::Semicolon: return "';'";
     case TokenKind::Comma: return "','";
+    case TokenKind::Colon: return "':'";
+    case TokenKind::Dot: return "'.'";
+    case TokenKind::Arrow: return "'->'";
+    case TokenKind::Ellipsis: return "'...'";
     case TokenKind::Assign: return "'='";
+    case TokenKind::Question: return "'?'";
     case TokenKind::Plus: return "'+'";
     case TokenKind::Minus: return "'-'";
     case TokenKind::Star: return "'*'";
@@ -159,12 +178,43 @@ Token Lexer::lex_identifier(std::size_t start, SourceLoc loc) {
         token.int_value = 0;
         return token;
     }
+    if (token.text == "NULL") {
+        token.kind = TokenKind::IntLiteral;
+        token.int_value = 0;
+        return token;
+    }
+    if (token.text == "asm") {
+        skip_trivia();
+        if (peek() == '{') {
+            advance();
+            std::string body;
+            int depth = 1;
+            while (pos_ < source_.size() && depth > 0) {
+                const char c = advance();
+                if (c == '{') {
+                    ++depth;
+                } else if (c == '}') {
+                    --depth;
+                    if (depth == 0) {
+                        break;
+                    }
+                }
+                body.push_back(c);
+            }
+            token.kind = TokenKind::KwAsm;
+            token.text = std::move(body);
+            return token;
+        }
+        token.kind = TokenKind::KwAsm;
+        return token;
+    }
     token.kind = keyword_kind(token.text);
     return token;
 }
 
 Token Lexer::lex_number(std::size_t start, SourceLoc loc) {
     const bool hex = peek() == '0' && (peek(1) == 'x' || peek(1) == 'X');
+    bool is_float = false;
     if (hex) {
         advance();
         advance();
@@ -175,11 +225,33 @@ Token Lexer::lex_number(std::size_t start, SourceLoc loc) {
         while (is_digit(peek())) {
             advance();
         }
+        if (peek() == '.' && is_digit(peek(1))) {
+            is_float = true;
+            advance();
+            while (is_digit(peek())) {
+                advance();
+            }
+        }
+        if ((peek() == 'e' || peek() == 'E') &&
+            (is_digit(peek(1)) || ((peek(1) == '+' || peek(1) == '-') && is_digit(peek(2))))) {
+            is_float = true;
+            advance();
+            if (peek() == '+' || peek() == '-') {
+                advance();
+            }
+            while (is_digit(peek())) {
+                advance();
+            }
+        }
     }
 
-    Token token = make_token(TokenKind::IntLiteral, start, loc);
+    Token token = make_token(is_float ? TokenKind::FloatLiteral : TokenKind::IntLiteral, start, loc);
     const char* text = token.text.c_str();
-    token.int_value = hex ? std::strtoull(text + 2, nullptr, 16) : std::strtoull(text, nullptr, 10);
+    if (is_float) {
+        token.float_value = std::strtod(text, nullptr);
+    } else {
+        token.int_value = hex ? std::strtoull(text + 2, nullptr, 16) : std::strtoull(text, nullptr, 10);
+    }
     return token;
 }
 
@@ -231,13 +303,20 @@ Token Lexer::lex_string(std::size_t start, SourceLoc loc) {
 Token Lexer::lex_char(std::size_t start, SourceLoc loc) {
     (void)start;
     advance();
-    int value = 0;
-    if (peek() == '\\') {
-        advance();
-        value = lex_escape(loc);
-    } else if (pos_ < source_.size() && peek() != '\'' && peek() != '\n') {
-        value = static_cast<unsigned char>(advance());
-    } else {
+    std::uint64_t value = 0;
+    bool has_character = false;
+    while (pos_ < source_.size() && peek() != '\'' && peek() != '\n') {
+        std::uint64_t character;
+        if (peek() == '\\') {
+            advance();
+            character = static_cast<unsigned char>(lex_escape(loc));
+        } else {
+            character = static_cast<unsigned char>(advance());
+        }
+        value = (value << 8) | (character & 0xffu);
+        has_character = true;
+    }
+    if (!has_character) {
         diagnostics_.error(loc, "empty character literal");
     }
 
@@ -250,7 +329,7 @@ Token Lexer::lex_char(std::size_t start, SourceLoc loc) {
     Token token;
     token.kind = TokenKind::CharLiteral;
     token.loc = loc;
-    token.int_value = static_cast<std::uint64_t>(value);
+    token.int_value = value;
     return token;
 }
 
@@ -297,7 +376,19 @@ std::vector<Token> Lexer::tokenize() {
         case ']': advance(); tokens.push_back(make_token(TokenKind::RBracket, start, loc)); continue;
         case ';': advance(); tokens.push_back(make_token(TokenKind::Semicolon, start, loc)); continue;
         case ',': advance(); tokens.push_back(make_token(TokenKind::Comma, start, loc)); continue;
+        case ':': advance(); tokens.push_back(make_token(TokenKind::Colon, start, loc)); continue;
+        case '.':
+            advance();
+            if (peek() == '.' && peek(1) == '.') {
+                advance();
+                advance();
+                tokens.push_back(make_token(TokenKind::Ellipsis, start, loc));
+            } else {
+                tokens.push_back(make_token(TokenKind::Dot, start, loc));
+            }
+            continue;
         case '~': advance(); tokens.push_back(make_token(TokenKind::Tilde, start, loc)); continue;
+        case '?': advance(); tokens.push_back(make_token(TokenKind::Question, start, loc)); continue;
 
         case '=':
             advance();
@@ -340,6 +431,9 @@ std::vector<Token> Lexer::tokenize() {
             } else if (peek() == '=') {
                 advance();
                 tokens.push_back(make_token(TokenKind::MinusAssign, start, loc));
+            } else if (peek() == '>') {
+                advance();
+                tokens.push_back(make_token(TokenKind::Arrow, start, loc));
             } else {
                 tokens.push_back(make_token(TokenKind::Minus, start, loc));
             }

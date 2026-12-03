@@ -1,6 +1,7 @@
 #include "holycc/codegen.hpp"
 #include "holycc/lexer.hpp"
 #include "holycc/parser.hpp"
+#include "holycc/preprocessor.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -48,7 +49,9 @@ int run_parser_tests() {
         if (body != nullptr) {
             CHECK(body->stmts.size() == 2);
             CHECK(body->stmts[0]->kind == holycc::StmtKind::Decl);
-            CHECK(body->stmts[0]->decl_type.array_length == 4);
+            CHECK(body->stmts[0]->decls.size() == 1);
+            CHECK(body->stmts[0]->decls[0].type.is_array());
+            CHECK(body->stmts[0]->decls[0].type.array_length == 4);
         }
     }
 
@@ -133,6 +136,174 @@ int run_parser_tests() {
         const std::string assembly = codegen.generate();
         CHECK(!diagnostics.has_errors());
         CHECK(assembly.find("call Main") == std::string::npos);
+    }
+
+    {
+        // HolyC default arguments, used by a bare call and an explicit call.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "U0 Function(U8 *name=\"Bob\") { \"%s\\n\", name; }\n"
+            "Function;\nFunction(\"Terry\");",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        CHECK(program.functions.size() == 1);
+        if (!program.functions.empty()) {
+            CHECK(program.functions[0]->params.size() == 1);
+            CHECK(program.functions[0]->params[0].default_value != nullptr);
+        }
+        CHECK(program.top_level.size() == 2);
+
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("call Function") != std::string::npos);
+        CHECK(assembly.find("db 66, 111, 98, 0") != std::string::npos);            // "Bob"
+        CHECK(assembly.find("db 84, 101, 114, 114, 121, 0") != std::string::npos); // "Terry"
+    }
+
+    {
+        // A hole in the argument list takes that parameter's default.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "U0 Test(I64 i = 4, I64 j, I64 k = 5) { Print(\"%ld %ld %ld\\n\", i, j, k); }\n"
+            "U0 Main() { Test(, 3); }\nMain;",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        const holycc::Stmt* body = program.functions[1]->body.get();
+        CHECK(body != nullptr);
+        if (body != nullptr && !body->stmts.empty()) {
+            const holycc::Expr* call = body->stmts[0]->expr.get();
+            CHECK(call != nullptr && call->kind == holycc::ExprKind::Call);
+            if (call != nullptr) {
+                CHECK(call->args.size() == 2);
+                CHECK(call->args[0] == nullptr);
+                CHECK(call->args[1] != nullptr);
+            }
+        }
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("call Test") != std::string::npos);
+    }
+
+    {
+        // An omitted parameter without a default is an error.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program =
+            parse_source("U0 Test(I64 i, I64 j) { }\nU0 Main() { Test(1); }\nMain;",
+                         diagnostics);
+        holycc::CodeGenerator codegen(program, diagnostics);
+        (void)codegen.generate();
+        CHECK(diagnostics.has_errors());
+    }
+
+    {
+        // Classes, inheritance and member offsets.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "class Animal { I32 name; I32 age; };\n"
+            "class Dog : Animal { U8 *breed; };\n"
+            "Dog d; d.age = 2; d.breed = \"lab\";\n"
+            "\"%ld %s\\n\", d.age, d.breed;",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("add rax, 4") != std::string::npos);  // Animal.age
+        CHECK(assembly.find("add rax, 8") != std::string::npos);  // Dog.breed
+    }
+
+    {
+        // F64 literals and arithmetic go through SSE2.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "F64 a = 1.5; F64 b = 2.25; F64 c = a + b; \"%f\\n\", c;",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("addsd") != std::string::npos);
+        CHECK(assembly.find("dq 4609434218613702656") != std::string::npos); // 1.5
+    }
+
+    {
+        // The conditional operator.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program =
+            parse_source("I64 i = 10; I64 x = i > 5 ? 100 : 200;", diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("ternary") != std::string::npos);
+    }
+
+    {
+        // Function pointers and indirect calls.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "I64 Twice(I64 x) { return x * 2; }\n"
+            "U0 Run() { I64 (*proc)(I64) = &Twice; I64 y = proc(21); }\nRun;",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("call r11") != std::string::npos);
+    }
+
+    {
+        // HolyC variadic functions receive argc/argv.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "I64 Sum(...) { return argc + argv[0](I64); }\n"
+            "I64 total = Sum(7);",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("mov rdi, 1") != std::string::npos); // argc
+        CHECK(assembly.find("mov rsi, rsp") != std::string::npos); // argv
+    }
+
+    {
+        // asm blocks and `_extern` bindings.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "asm {\n_ADD::\n    ADD RDI, RSI\n    MOV RAX, RDI\n    RET\n}\n"
+            "_extern _ADD I64 Add(I64 a, I64 b);\n"
+            "I64 n = Add(10, 12);",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("global _ADD") != std::string::npos);
+        CHECK(assembly.find("call _ADD") != std::string::npos);
+    }
+
+    {
+        // The preprocessor expands macros and honours conditionals.
+        holycc::Diagnostics diagnostics;
+        holycc::Preprocessor preprocessor(diagnostics, ".");
+        const std::string output = preprocessor.process(
+            "#define VALUE 42\n"
+            "#ifdef VALUE\n"
+            "I64 n = VALUE;\n"
+            "#else\n"
+            "I64 n = 0;\n"
+            "#endif\n"
+            "#ifndef MISSING\n"
+            "I64 m = VALUE;\n"
+            "#endif\n",
+            "test.HC");
+        CHECK(!diagnostics.has_errors());
+        CHECK(output.find("I64 n = 42;") != std::string::npos);
+        CHECK(output.find("I64 n = 0;") == std::string::npos);
+        CHECK(output.find("I64 m = 42;") != std::string::npos);
     }
 
     return 0;

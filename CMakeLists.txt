@@ -19,7 +19,8 @@ add_library(holycc_core STATIC
     src/diag.cpp
     src/lexer.cpp
     src/parser.cpp
-    src/codegen.cpp)
+    src/codegen.cpp
+    src/preprocessor.cpp)
 
 target_include_directories(holycc_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)

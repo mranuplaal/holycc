@@ -13,10 +13,20 @@ enum class TokenKind {
     End,
     Identifier,
     IntLiteral,
+    FloatLiteral,
     StringLiteral,
     CharLiteral,
 
     KwU0,
+    KwAuto,
+    KwClass,
+    KwUnion,
+    KwStruct,
+    KwExtern,
+    KwStatic,
+    KwPublic,
+    KwPrivate,
+    KwAsm,
     KwI8,
     KwI16,
     KwI32,
@@ -33,6 +43,10 @@ enum class TokenKind {
     KwWhile,
     KwFor,
     KwDo,
+    KwSwitch,
+    KwCase,
+    KwDefault,
+    KwGoto,
     KwBreak,
     KwContinue,
     KwReturn,
@@ -46,6 +60,10 @@ enum class TokenKind {
     RBracket,
     Semicolon,
     Comma,
+    Colon,
+    Dot,
+    Arrow,
+    Ellipsis,
 
     Plus,
     Minus,
@@ -69,6 +87,7 @@ enum class TokenKind {
     Shr,
 
     Assign,
+    Question,
     PlusAssign,
     MinusAssign,
     StarAssign,
@@ -88,6 +107,7 @@ struct Token {
     TokenKind kind = TokenKind::End;
     std::string text;
     std::uint64_t int_value = 0;
+    double float_value = 0.0;
     SourceLoc loc;
 };
 

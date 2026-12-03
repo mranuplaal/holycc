@@ -11,6 +11,7 @@
 #include "holycc/diag.hpp"
 #include "holycc/lexer.hpp"
 #include "holycc/parser.hpp"
+#include "holycc/preprocessor.hpp"
 
 namespace {
 
@@ -20,6 +21,7 @@ constexpr const char* kRuntimeAsm = R"ASM(
 default rel
 extern printf
 extern malloc
+extern realloc
 extern free
 extern exit
 
@@ -28,7 +30,10 @@ global Print
 global PutS
 global PutI64
 global PutChar
+global PutChars
 global Malloc
+global MAlloc
+global ReAlloc
 global Free
 global Exit
 
@@ -43,11 +48,20 @@ Print:
 Malloc:
     jmp malloc
 
+MAlloc:
+    jmp malloc
+
+ReAlloc:
+    jmp realloc
+
 Free:
     jmp free
 
 Exit:
     jmp exit
+
+PutChars:
+    jmp PutChar
 
 PutS:
     push rbp
@@ -160,7 +174,10 @@ int main(int argc, char** argv) {
                              std::istreambuf_iterator<char>());
 
     holycc::Diagnostics diagnostics;
-    holycc::Lexer lexer(source, diagnostics);
+    holycc::Preprocessor preprocessor(diagnostics, std::filesystem::path(input));
+    const std::string processed =
+        preprocessor.process(source, std::filesystem::path(input));
+    holycc::Lexer lexer(processed, diagnostics);
     holycc::Parser parser(lexer.tokenize(), diagnostics);
     holycc::Program program = parser.parse_program();
 

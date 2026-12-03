@@ -84,32 +84,46 @@ Supported:
 
 - Top-level statements executed in order, including implicit prints and bare
   calls to no-argument functions.
-- Types: `U0`, `Bool`, `I8`/`I16`/`I32`/`I64`, `U8`/`U16`/`U32`/`U64`,
-  pointers (`I64*`), fixed arrays (`U8 buffer[16]`).
-- Functions: definitions and prototypes, recursion, up to 6 parameters.
-- Statements: blocks, `if`/`else`, `while`, `for`, `do`/`while`,
-  `break`, `continue`, `return`, local declarations.
+- Types: `U0`, `Bool`, `I8`/`I16`/`I32`/`I64`, `U8`/`U16`/`U32`/`U64`, `F64`,
+  pointers (`I64*`), fixed and unsized arrays (`U8 buffer[16]`), `auto`.
+- Classes, structs and unions, including inheritance, nested anonymous unions,
+  field layout and `.`/`->` member access.
+- Functions: definitions and prototypes, recursion, up to 6 register parameters
+  (more with `...`), default arguments, `auto` return-type inference,
+  function pointers and indirect calls, and HolyC `...` variadic functions that
+  receive `argc`/`argv`.
+- Statements: blocks, `if`/`else`, `while`, `for`, range `for`, `do`/`while`,
+  `switch` with ranges and `case:`, `goto`/labels, `break`, `continue`,
+  `return`, local declarations and inline `asm { ... }` blocks.
 - Expressions: full C precedence, arithmetic, bitwise, shifts, comparisons,
   short-circuit `&&`/`||`, assignment and compound assignment, `++`/`--`,
-  casts, `sizeof`, `&`/`*`, indexing, calls.
-- Globals with integer constant initializers.
+  casts (prefix and HolyC postfix `x.ToU8`), `sizeof`, `&`/`*`, indexing,
+  calls, the conditional operator `?:`, float literals and SSE2 `F64`
+  arithmetic.
+- Globals with constant or runtime initializers.
+- `extern "c"` declarations for libc functions and `_extern` bindings for
+  assembly routines.
+- A small preprocessor: `#define`, `#undef`, `#ifdef`, `#ifndef`, `#else`,
+  `#elifdef`, `#endif`, `#error` and `#include`.
 - Runtime: `Print`, `Printf`, `PutS`, `PutI64`, `PutChar`, `Malloc`, `Free`,
   `Exit`. `Print` and `Printf` are aliases for C `printf`.
 
-Not supported yet: `F64`, classes, unions, macros, `switch`, JIT, TempleOS
-graphics and syscalls, variadic user functions, structs, default arguments.
+Not supported yet: JIT, TempleOS graphics and syscalls, full preprocessor
+macros with arguments.
 
 ## How it works
 
-1. **Lexer** — tokens with line/column, HolyC type spellings, comments,
+1. **Preprocessor** — a small `#define`/`#ifdef`/`#include` pass that preserves
+   line numbers for diagnostics.
+2. **Lexer** — tokens with line/column, HolyC type spellings, comments,
    escapes, hex literals.
-2. **Parser** — recursive descent for declarations and statements, precedence
+3. **Parser** — recursive descent for declarations and statements, precedence
    climbing for binary expressions.
-3. **Codegen** — walks the AST and emits NASM for System V AMD64. Locals live
+4. **Codegen** — walks the AST and emits NASM for System V AMD64. Locals live
    in a fixed stack frame; expressions evaluate through `rax`/`rcx` with
    short-lived stack spills; calls follow the SysV register argument order with
    16-byte stack alignment.
-4. **Driver** — writes the assembly and a small NASM runtime to a temp
+5. **Driver** — writes the assembly and a small NASM runtime to a temp
    directory, runs `nasm -f elf64`, then `gcc -no-pie` to produce the
    executable.
 
@@ -119,7 +133,7 @@ top-level statements, and returns 0. There is no implicit `Main` call.
 ## Layout
 
 ```
-include/holycc/   public headers (diag, lexer, ast, parser, codegen)
+include/holycc/   public headers (diag, lexer, ast, parser, codegen, preprocessor)
 src/              implementation + driver
 tests/            unit tests and the end-to-end script
 examples/         .HC programs with expected output

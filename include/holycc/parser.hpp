@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "holycc/ast.hpp"
@@ -25,7 +27,15 @@ private:
     [[noreturn]] void fail(const Token& token, std::string message) const;
 
     [[nodiscard]] Type parse_type();
+    [[nodiscard]] bool is_type_start(TokenKind kind) const;
+    [[nodiscard]] bool is_type_at(std::size_t ahead) const;
     void parse_top_level(Program& program);
+    void parse_class(Program& program);
+    void parse_field_group(std::vector<Field>& fields, std::uint64_t& size,
+                           std::uint64_t& alignment, bool is_union);
+    void parse_extern(Program& program);
+    void parse_asm_extern(Program& program);
+    [[nodiscard]] Declarator parse_declarator_tail(Type type, const Token& name);
     [[nodiscard]] std::unique_ptr<FunctionDecl> parse_function(Type return_type,
                                                                const Token& name);
     [[nodiscard]] std::unique_ptr<Stmt> parse_block();
@@ -35,6 +45,7 @@ private:
     [[nodiscard]] std::unique_ptr<Stmt> parse_while();
     [[nodiscard]] std::unique_ptr<Stmt> parse_for();
     [[nodiscard]] std::unique_ptr<Stmt> parse_do_while();
+    [[nodiscard]] std::unique_ptr<Stmt> parse_switch();
 
     [[nodiscard]] std::unique_ptr<Expr> parse_expression();
     [[nodiscard]] std::unique_ptr<Expr> parse_assignment();
@@ -50,6 +61,8 @@ private:
     std::vector<Token> tokens_;
     Diagnostics& diagnostics_;
     std::size_t index_ = 0;
+    std::unordered_map<std::string, std::uint64_t> class_sizes_;
+    std::unordered_map<std::string, std::vector<Field>> class_fields_;
 };
 
 } // namespace holycc

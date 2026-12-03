@@ -1,5 +1,8 @@
 #include "holycc/codegen.hpp"
 
+#include <cstring>
+#include <functional>
+#include <unordered_set>
 #include <utility>
 
 namespace holycc {
@@ -8,8 +11,9 @@ namespace {
 Type decay(const Type& type) {
     Type result = type;
     if (result.is_array()) {
+        result.array = false;
         result.array_length = 0;
-        result.pointer = 1;
+        ++result.pointer;
     }
     return result;
 }
@@ -28,6 +32,17 @@ Type pointer_to(const Type& type) {
     return result;
 }
 
+bool is_float_type(const Type& type) {
+    return !type.is_class() && type.pointer == 0 && !type.is_array() &&
+           type.base == BaseType::F64;
+}
+
+std::uint64_t double_bits(double value) {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
 } // namespace
 
 CodeGenerator::CodeGenerator(Program& program, Diagnostics& diagnostics)
@@ -38,29 +53,32 @@ void CodeGenerator::error(SourceLoc loc, const std::string& message) {
 }
 
 void CodeGenerator::collect() {
-    // Print is the TempleOS name; our runtime maps it to printf.
-    functions_["Print"] = FunctionInfo{Type{BaseType::I64, 0, 0}, {}, true, true};
-    functions_["Printf"] = FunctionInfo{Type{BaseType::I64, 0, 0}, {}, true, true};
-    functions_["PutS"] = FunctionInfo{Type{BaseType::Void, 0, 0},
-                                      {Type{BaseType::U8, 1, 0}}, false, true};
-    functions_["PutI64"] = FunctionInfo{Type{BaseType::Void, 0, 0},
-                                        {Type{BaseType::I64, 0, 0}}, false, true};
-    functions_["PutChar"] = FunctionInfo{Type{BaseType::Void, 0, 0},
-                                         {Type{BaseType::U8, 0, 0}}, false, true};
-    functions_["Malloc"] = FunctionInfo{Type{BaseType::U8, 1, 0},
-                                        {Type{BaseType::U64, 0, 0}}, false, true};
-    functions_["Free"] = FunctionInfo{Type{BaseType::Void, 0, 0},
-                                      {Type{BaseType::U8, 1, 0}}, false, true};
-    functions_["Exit"] = FunctionInfo{Type{BaseType::Void, 0, 0},
-                                      {Type{BaseType::I64, 0, 0}}, false, true};
-
-    for (const auto& global : program_.globals) {
-        if (globals_.count(global->name) != 0 || functions_.count(global->name) != 0) {
-            error(global->loc, "redefinition of '" + global->name + "'");
-            continue;
-        }
-        globals_[global->name] = VarInfo{global->type, 0, true};
+    for (const auto& declaration : program_.classes) {
+        classes_[declaration->name] = declaration.get();
     }
+
+    // Print is the TempleOS name; our runtime maps it to printf.
+    functions_["Print"] = FunctionInfo{Type{BaseType::I64, 0, 0}, {}, true, true, {}};
+    functions_["Printf"] = FunctionInfo{Type{BaseType::I64, 0, 0}, {}, true, true, {}};
+    functions_["PutS"] = FunctionInfo{Type{BaseType::Void, 0, 0},
+                                      {Type{BaseType::U8, 1, 0}}, false, true, {}};
+    functions_["PutI64"] = FunctionInfo{Type{BaseType::Void, 0, 0},
+                                        {Type{BaseType::I64, 0, 0}}, false, true, {}};
+    functions_["PutChar"] = FunctionInfo{Type{BaseType::Void, 0, 0},
+                                         {Type{BaseType::U8, 0, 0}}, false, true, {}};
+    functions_["Malloc"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                        {Type{BaseType::U64, 0, 0}}, false, true, {}};
+    functions_["MAlloc"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                        {Type{BaseType::U64, 0, 0}}, false, true, {}};
+    functions_["ReAlloc"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                         {Type{BaseType::U8, 1, 0}, Type{BaseType::U64, 0, 0}},
+                                         false, true, {}};
+    functions_["Free"] = FunctionInfo{Type{BaseType::Void, 0, 0},
+                                      {Type{BaseType::U8, 1, 0}}, false, true, {}};
+    functions_["PutChars"] = FunctionInfo{Type{BaseType::Void, 0, 0},
+                                          {Type{BaseType::U8, 0, 0}}, false, true, {}};
+    functions_["Exit"] = FunctionInfo{Type{BaseType::Void, 0, 0},
+                                      {Type{BaseType::I64, 0, 0}}, false, true, {}};
 
     for (const auto& function : program_.functions) {
         if (functions_.count(function->name) != 0) {
@@ -70,48 +88,416 @@ void CodeGenerator::collect() {
         FunctionInfo info;
         info.return_type = function->return_type;
         info.defined = function->body != nullptr;
+        info.variadic = function->variadic;
+        info.holyc_variadic = function->variadic;
+        info.asm_name = function->asm_name;
         for (const auto& param : function->params) {
-            info.params.push_back(param.first);
+            info.params.push_back(param.type);
+            info.defaults.push_back(param.default_value.get());
         }
         functions_[function->name] = info;
+    }
+
+    // `auto` return types are inferred from the function's return statements.
+    for (auto& function : program_.functions) {
+        if (function->return_type.base == BaseType::Auto) {
+            infer_auto_return(*function);
+            const auto found = functions_.find(function->name);
+            if (found != functions_.end()) {
+                found->second.return_type = function->return_type;
+            }
+        }
+    }
+
+    for (const auto& global : program_.globals) {
+        for (const auto& declarator : global->decls) {
+            if (globals_.count(declarator.name) != 0 ||
+                functions_.count(declarator.name) != 0) {
+                error(global->loc, "redefinition of '" + declarator.name + "'");
+                continue;
+            }
+            globals_[declarator.name] = VarInfo{resolve_type(declarator), 0, true};
+        }
     }
 
     // HolyC has no main(): code outside functions runs at start-up, in order.
     // A file may define Main and call it with `Main;`, but nothing is implicit.
 }
 
-void CodeGenerator::emit_global(const GlobalDecl& global) {
-    const std::uint64_t size = type_size(global.type);
-    if (size == 0) {
-        error(global.loc, "global '" + global.name + "' has an incomplete type");
-        return;
+const Field* CodeGenerator::find_field(const Type& type, const std::string& name) const {
+    Type base = type;
+    if (base.is_array()) {
+        base = element_type(base);
     }
-
-    if (!global.init) {
-        bss_ << global.name << ": resb " << size << "\n";
-        return;
+    if (base.pointer > 0) {
+        base = element_type(base);
     }
-
-    std::uint64_t value = 0;
-    if (global.init->kind == ExprKind::Int || global.init->kind == ExprKind::Char) {
-        value = global.init->int_value;
-    } else {
-        error(global.init->loc, "global initializer must be an integer constant");
-        return;
+    if (!base.is_class()) {
+        return nullptr;
     }
-
-    data_ << global.name << ":";
-    switch (size) {
-    case 1: data_ << " db "; break;
-    case 2: data_ << " dw "; break;
-    case 4: data_ << " dd "; break;
-    default: data_ << " dq "; break;
+    const auto found = classes_.find(base.class_name);
+    if (found == classes_.end()) {
+        return nullptr;
     }
-    data_ << value << "\n";
+    for (const Field& field : found->second->fields) {
+        if (field.name == name) {
+            return &field;
+        }
+    }
+    return nullptr;
 }
 
-std::int64_t CodeGenerator::alloc_slot(const Type& type) {
-    std::uint64_t size = type_size(type);
+Type CodeGenerator::member_type(const Expr* expr) const {
+    Type base = type_of(expr->lhs.get());
+    if (expr->arrow || base.pointer > 0) {
+        base = element_type(base);
+    }
+    if (base.is_array()) {
+        base = element_type(base);
+    }
+    const Field* field = find_field(base, expr->name);
+    return field != nullptr ? field->type : Type{BaseType::I64, 0, 0};
+}
+
+void CodeGenerator::infer_auto_return(FunctionDecl& function) {
+    std::unordered_map<std::string, Type> vars;
+    for (const auto& param : function.params) {
+        vars[param.name] = param.type;
+    }
+
+    std::function<Type(const Expr*)> infer = [&](const Expr* expr) -> Type {
+        if (expr == nullptr) {
+            return Type{BaseType::Void, 0, 0};
+        }
+        switch (expr->kind) {
+        case ExprKind::Int:
+        case ExprKind::Char:
+            return Type{BaseType::I64, 0, 0};
+        case ExprKind::Float:
+            return Type{BaseType::F64, 0, 0};
+        case ExprKind::Str:
+            return Type{BaseType::U8, 1, 0};
+        case ExprKind::Var: {
+            const auto found = vars.find(expr->name);
+            if (found != vars.end()) {
+                return found->second;
+            }
+            const auto global = globals_.find(expr->name);
+            if (global != globals_.end()) {
+                return global->second.type;
+            }
+            return Type{BaseType::I64, 0, 0};
+        }
+        case ExprKind::Unary:
+            switch (expr->unary_op) {
+            case UnaryOp::Deref:
+                return element_type(infer(expr->lhs.get()));
+            case UnaryOp::AddrOf:
+                return pointer_to(infer(expr->lhs.get()));
+            default:
+                return infer(expr->lhs.get());
+            }
+        case ExprKind::Binary: {
+            switch (expr->binary_op) {
+            case BinaryOp::Lt:
+            case BinaryOp::Gt:
+            case BinaryOp::Le:
+            case BinaryOp::Ge:
+            case BinaryOp::Eq:
+            case BinaryOp::Ne:
+            case BinaryOp::LogAnd:
+            case BinaryOp::LogOr:
+                return Type{BaseType::Bool, 0, 0};
+            default:
+                break;
+            }
+            const Type left = infer(expr->lhs.get());
+            if (left.is_pointer()) {
+                return decay(left);
+            }
+            const Type right = infer(expr->rhs.get());
+            if (right.is_pointer()) {
+                return decay(right);
+            }
+            if (is_float_type(left) || is_float_type(right)) {
+                return Type{BaseType::F64, 0, 0};
+            }
+            return left;
+        }
+        case ExprKind::Assign:
+            return infer(expr->lhs.get());
+        case ExprKind::Call: {
+            if (!expr->name.empty()) {
+                const auto found = functions_.find(expr->name);
+                if (found != functions_.end()) {
+                    return found->second.return_type;
+                }
+            }
+            if (expr->lhs != nullptr) {
+                const Type callee = infer(expr->lhs.get());
+                if (callee.pointer > 0) {
+                    return Type{BaseType::I64, 0, 0};
+                }
+            }
+            return Type{BaseType::I64, 0, 0};
+        }
+        case ExprKind::Index:
+            return element_type(infer(expr->lhs.get()));
+        case ExprKind::Member: {
+            Type base = infer(expr->lhs.get());
+            if (expr->arrow || base.pointer > 0) {
+                base = element_type(base);
+            }
+            const Field* field = find_field(base, expr->name);
+            return field != nullptr ? field->type : Type{BaseType::I64, 0, 0};
+        }
+        case ExprKind::Cast:
+            return expr->cast_type;
+        case ExprKind::Sizeof:
+            return Type{BaseType::U64, 0, 0};
+        case ExprKind::Ternary:
+            return infer(expr->lhs.get());
+        }
+        return Type{BaseType::I64, 0, 0};
+    };
+
+    Type result{BaseType::Void, 0, 0};
+    bool found_return = false;
+
+    std::function<void(const Stmt*)> walk = [&](const Stmt* stmt) {
+        if (stmt == nullptr) {
+            return;
+        }
+        switch (stmt->kind) {
+        case StmtKind::Decl:
+            for (const auto& declarator : stmt->decls) {
+                Type type = declarator.type;
+                if (type.base == BaseType::Auto) {
+                    type = declarator.init ? infer(declarator.init.get())
+                                           : Type{BaseType::I64, 0, 0};
+                }
+                vars[declarator.name] = type;
+            }
+            break;
+        case StmtKind::Block:
+            for (const auto& child : stmt->stmts) {
+                walk(child.get());
+            }
+            break;
+        case StmtKind::If:
+            walk(stmt->then_branch.get());
+            walk(stmt->else_branch.get());
+            break;
+        case StmtKind::While:
+        case StmtKind::DoWhile:
+            walk(stmt->body.get());
+            break;
+        case StmtKind::For:
+            walk(stmt->init.get());
+            walk(stmt->body.get());
+            break;
+        case StmtKind::ForEach:
+            walk(stmt->init.get());
+            walk(stmt->body.get());
+            break;
+        case StmtKind::Switch:
+            for (const auto& current : stmt->cases) {
+                for (const auto& child : current.body) {
+                    walk(child.get());
+                }
+            }
+            break;
+        case StmtKind::Return:
+            if (!found_return && stmt->expr) {
+                result = infer(stmt->expr.get());
+                found_return = true;
+            }
+            break;
+        default:
+            break;
+        }
+    };
+
+    walk(function.body.get());
+    function.return_type = result;
+}
+
+void CodeGenerator::emit_global(GlobalDecl& global) {
+    for (auto& declarator : global.decls) {
+        const Type type = resolve_type(declarator);
+        const std::uint64_t size = type_size(type);
+        if (size == 0) {
+            error(global.loc, "global '" + declarator.name + "' has an incomplete type");
+            continue;
+        }
+
+        const bool has_list = !declarator.init_list.empty();
+        const bool has_string = declarator.init && declarator.init->kind == ExprKind::Str;
+
+        if (!declarator.init && !has_list) {
+            bss_ << declarator.name << ": resb " << size << "\n";
+            continue;
+        }
+
+        if (type.is_array()) {
+            data_ << declarator.name << ":";
+            const Type element = element_type(type);
+            const std::uint64_t element_size = type_size(element);
+            const char* directive = element_size == 1   ? " db "
+                                    : element_size == 2 ? " dw "
+                                    : element_size == 4 ? " dd "
+                                                        : " dq ";
+            data_ << "\n";
+            for (std::uint64_t i = 0; i < type.array_length; ++i) {
+                std::uint64_t value = 0;
+                if (has_list) {
+                    if (i < declarator.init_list.size()) {
+                        const Expr* init = declarator.init_list[i].get();
+                        if (init->kind != ExprKind::Int && init->kind != ExprKind::Char) {
+                            error(init->loc,
+                                  "global array initializer must be an integer constant");
+                            return;
+                        }
+                        value = init->int_value;
+                    }
+                } else if (has_string && element_size == 1) {
+                    if (i < declarator.init->text.size()) {
+                        value = static_cast<unsigned char>(declarator.init->text[i]);
+                    }
+                } else if (has_string) {
+                    error(declarator.init->loc, "string initializer requires a U8 array");
+                    return;
+                }
+                data_ << directive << value << "\n";
+            }
+            continue;
+        }
+
+        if (declarator.init) {
+            const Expr* init = declarator.init.get();
+            if ((init->kind == ExprKind::Int || init->kind == ExprKind::Char) &&
+                !is_float_type(type)) {
+                data_ << declarator.name << ":";
+                switch (size) {
+                case 1: data_ << " db "; break;
+                case 2: data_ << " dw "; break;
+                case 4: data_ << " dd "; break;
+                default: data_ << " dq "; break;
+                }
+                data_ << init->int_value << "\n";
+                continue;
+            }
+            if (init->kind == ExprKind::Float && is_float_type(type)) {
+                data_ << declarator.name << ": dq " << double_bits(init->float_value) << "\n";
+                continue;
+            }
+            if (init->kind == ExprKind::Str && type.pointer > 0 && type.base == BaseType::U8) {
+                const std::string label = intern_string(init->text);
+                data_ << declarator.name << ": dq " << label << "\n";
+                continue;
+            }
+        }
+
+        // Non-constant initializer: reserve storage and assign at start-up.
+        bss_ << declarator.name << ": resb " << size << "\n";
+        if (declarator.init) {
+            auto assignment = std::make_unique<Expr>();
+            assignment->kind = ExprKind::Assign;
+            assignment->assign_op = AssignOp::Assign;
+            assignment->loc = declarator.init->loc;
+            auto target = std::make_unique<Expr>();
+            target->kind = ExprKind::Var;
+            target->loc = declarator.init->loc;
+            target->name = declarator.name;
+            assignment->lhs = std::move(target);
+            assignment->rhs = std::move(declarator.init);
+            auto stmt = std::make_unique<Stmt>();
+            stmt->kind = StmtKind::Expr;
+            stmt->loc = assignment->loc;
+            stmt->expr = std::move(assignment);
+            global_inits_.push_back(std::move(stmt));
+        }
+    }
+}
+
+Type CodeGenerator::resolve_type(const Declarator& declarator) const {
+    Type type = declarator.type;
+
+    if (type.base == BaseType::Auto) {
+        if (!declarator.init_list.empty()) {
+            type = Type{BaseType::I64, 0, true,
+                        static_cast<std::uint64_t>(declarator.init_list.size())};
+        } else if (declarator.init) {
+            switch (declarator.init->kind) {
+            case ExprKind::Str:
+                type = Type{BaseType::U8, 1, false, 0};
+                break;
+            case ExprKind::Int:
+            case ExprKind::Char:
+                type = Type{BaseType::I64, 0, false, 0};
+                break;
+            case ExprKind::Float:
+                type = Type{BaseType::F64, 0, false, 0};
+                break;
+            default:
+                type = type_of(declarator.init.get());
+                break;
+            }
+        } else {
+            type = Type{BaseType::I64, 0, false, 0};
+        }
+    }
+
+    // An unsized array takes its length from the initializer.
+    if (type.is_array() && type.array_length == 0) {
+        if (!declarator.init_list.empty()) {
+            type.array_length = declarator.init_list.size();
+        } else if (declarator.init && declarator.init->kind == ExprKind::Str) {
+            type.array_length = declarator.init->text.size() + 1;
+        }
+    }
+    return type;
+}
+
+void CodeGenerator::emit_local_array_init(const Declarator& declarator, const Type& type) {
+    if (declarator.init && declarator.init->kind != ExprKind::Str) {
+        error(declarator.init->loc,
+              "array initializer must be a brace list or a string literal");
+        return;
+    }
+    if (declarator.init && type.base != BaseType::U8) {
+        error(declarator.init->loc, "string initializer requires a U8 array");
+        return;
+    }
+
+    const Type element = element_type(type);
+    const std::uint64_t element_size = type_size(element);
+
+    for (std::uint64_t i = 0; i < type.array_length; ++i) {
+        if (declarator.init) {
+            const std::uint64_t value =
+                i < declarator.init->text.size()
+                    ? static_cast<unsigned char>(declarator.init->text[i])
+                    : 0;
+            text_ << "  mov rax, " << value << "\n";
+        } else if (i < declarator.init_list.size()) {
+            emit_expr(declarator.init_list[i].get());
+        } else {
+            text_ << "  xor eax, eax\n";
+        }
+
+        const std::int64_t displacement =
+            static_cast<std::int64_t>(i * element_size) - declarator.offset;
+        if (displacement >= 0) {
+            text_ << "  lea rcx, [rbp + " << displacement << "]\n";
+        } else {
+            text_ << "  lea rcx, [rbp - " << -displacement << "]\n";
+        }
+        store_to_rcx(element);
+    }
+}
+
+std::int64_t CodeGenerator::alloc_slot(const Type& type) {    std::uint64_t size = type_size(type);
     if (size < 8) {
         size = 8;
     }
@@ -136,7 +522,11 @@ void CodeGenerator::assign_offsets(Stmt* stmt) {
     }
     switch (stmt->kind) {
     case StmtKind::Decl:
-        stmt->offset = alloc_slot(stmt->decl_type);
+        for (auto& declarator : stmt->decls) {
+            declarator.type = resolve_type(declarator);
+            declarator.offset = alloc_slot(declarator.type);
+            local_types_[declarator.name] = declarator.type;
+        }
         break;
     case StmtKind::Block:
         for (const auto& child : stmt->stmts) {
@@ -154,6 +544,32 @@ void CodeGenerator::assign_offsets(Stmt* stmt) {
         assign_offsets(stmt->init.get());
         assign_offsets(stmt->body.get());
         break;
+    case StmtKind::ForEach: {
+        const Type iterable = type_of(stmt->expr.get());
+        if (!iterable.is_array()) {
+            error(stmt->loc, "range-for requires an array");
+            break;
+        }
+        const Type element = element_type(iterable);
+        auto& declarator = stmt->init->decls[0];
+        if (declarator.type.base == BaseType::Auto) {
+            declarator.type = element;
+        }
+        declarator.type = resolve_type(declarator);
+        declarator.offset = alloc_slot(declarator.type);
+        local_types_[declarator.name] = declarator.type;
+        stmt->aux_offset = alloc_slot(Type{BaseType::U8, 1, 0});
+        stmt->index_offset = alloc_slot(Type{BaseType::I64, 0, 0});
+        assign_offsets(stmt->body.get());
+        break;
+    }
+    case StmtKind::Switch:
+        for (auto& current : stmt->cases) {
+            for (const auto& child : current.body) {
+                assign_offsets(child.get());
+            }
+        }
+        break;
     case StmtKind::DoWhile:
         assign_offsets(stmt->body.get());
         break;
@@ -164,24 +580,52 @@ void CodeGenerator::assign_offsets(Stmt* stmt) {
 
 void CodeGenerator::emit_function(FunctionDecl& function) {
     scopes_.clear();
+    local_types_.clear();
     push_scope();
     next_offset_ = 0;
     stack_depth_ = 0;
     frame_size_ = 0;
     return_label_ = make_label("ret");
+    goto_prefix_ = function.name + "_";
 
     static const char* arg_regs[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
 
     std::vector<std::int64_t> param_offsets;
-    for (std::size_t i = 0; i < function.params.size(); ++i) {
-        if (i >= 6) {
-            error(function.loc, "functions with more than 6 parameters are not supported");
-            break;
+    std::vector<bool> param_is_float;
+    std::vector<int> param_registers;
+    int integer_registers = 0;
+    int float_registers = 0;
+
+    if (function.variadic) {
+        const std::int64_t argc_offset = alloc_slot(Type{BaseType::I64, 0, 0});
+        const std::int64_t argv_offset = alloc_slot(Type{BaseType::U64, 1, 0});
+        scopes_.back()["argc"] = VarInfo{Type{BaseType::I64, 0, 0}, argc_offset, false};
+        scopes_.back()["argv"] = VarInfo{Type{BaseType::U64, 1, 0}, argv_offset, false};
+        local_types_["argc"] = Type{BaseType::I64, 0, 0};
+        local_types_["argv"] = Type{BaseType::U64, 1, 0};
+        param_offsets.push_back(argc_offset);
+        param_offsets.push_back(argv_offset);
+        param_is_float.push_back(false);
+        param_is_float.push_back(false);
+        param_registers.push_back(0);
+        param_registers.push_back(1);
+    } else {
+        for (std::size_t i = 0; i < function.params.size(); ++i) {
+            const Type& param_type = function.params[i].type;
+            const bool is_float = is_float_type(param_type);
+            const int register_index = is_float ? float_registers++ : integer_registers++;
+            if (register_index >= 6) {
+                error(function.loc,
+                      "functions with more than 6 register parameters are not supported");
+                break;
+            }
+            const std::int64_t offset = alloc_slot(param_type);
+            param_offsets.push_back(offset);
+            param_is_float.push_back(is_float);
+            param_registers.push_back(register_index);
+            scopes_.back()[function.params[i].name] = VarInfo{param_type, offset, false};
+            local_types_[function.params[i].name] = param_type;
         }
-        const Type& param_type = function.params[i].first;
-        const std::int64_t offset = alloc_slot(param_type);
-        param_offsets.push_back(offset);
-        scopes_.back()[function.params[i].second] = VarInfo{param_type, offset, false};
     }
 
     assign_offsets(function.body.get());
@@ -193,7 +637,16 @@ void CodeGenerator::emit_function(FunctionDecl& function) {
         text_ << "  sub rsp, " << frame_size_ << "\n";
     }
     for (std::size_t i = 0; i < param_offsets.size(); ++i) {
-        text_ << "  mov [rbp - " << param_offsets[i] << "], " << arg_regs[i] << "\n";
+        if (function.variadic && i < 2) {
+            text_ << "  mov [rbp - " << param_offsets[i] << "], "
+                  << (i == 0 ? "rdi" : "rsi") << "\n";
+        } else if (param_is_float[i]) {
+            text_ << "  movsd [rbp - " << param_offsets[i] << "], xmm"
+                  << param_registers[i] << "\n";
+        } else {
+            text_ << "  mov [rbp - " << param_offsets[i] << "], "
+                  << arg_regs[param_registers[i]] << "\n";
+        }
     }
 
     emit_stmt(function.body.get());
@@ -218,7 +671,14 @@ void CodeGenerator::emit_top_level() {
     auto body = std::make_unique<Stmt>();
     body->kind = StmtKind::Block;
     body->loc = script.loc;
-    body->stmts = std::move(program_.top_level);
+    for (auto& init : global_inits_) {
+        body->stmts.push_back(std::move(init));
+    }
+    global_inits_.clear();
+    for (auto& statement : program_.top_level) {
+        body->stmts.push_back(std::move(statement));
+    }
+    program_.top_level.clear();
     script.body = std::move(body);
 
     emit_function(script);
@@ -232,6 +692,27 @@ void CodeGenerator::emit_stmt(Stmt* stmt) {
     switch (stmt->kind) {
     case StmtKind::Empty:
         break;
+
+    case StmtKind::Asm: {
+        const std::string prefix = ".Lasm" + std::to_string(label_counter_++) + "_";
+        std::string expanded;
+        for (std::size_t i = 0; i < stmt->asm_text.size();) {
+            if (stmt->asm_text[i] == '@' && i + 1 < stmt->asm_text.size() &&
+                stmt->asm_text[i + 1] == '@') {
+                expanded += prefix;
+                i += 2;
+            } else {
+                expanded.push_back(stmt->asm_text[i]);
+                ++i;
+            }
+        }
+        for (std::size_t at = expanded.find("MOVQ"); at != std::string::npos;
+             at = expanded.find("MOVQ", at)) {
+            expanded.replace(at, 4, "MOV ");
+        }
+        text_ << expanded << "\n";
+        break;
+    }
 
     case StmtKind::Expr:
         if (stmt->expr) {
@@ -259,11 +740,16 @@ void CodeGenerator::emit_stmt(Stmt* stmt) {
     }
 
     case StmtKind::Decl: {
-        scopes_.back()[stmt->decl_name] = VarInfo{stmt->decl_type, stmt->offset, false};
-        if (stmt->init_expr) {
-            emit_expr(stmt->init_expr.get());
-            text_ << "  lea rcx, [rbp - " << stmt->offset << "]\n";
-            store_to_rcx(stmt->decl_type);
+        for (auto& declarator : stmt->decls) {
+            const Type type = resolve_type(declarator);
+            scopes_.back()[declarator.name] = VarInfo{type, declarator.offset, false};
+            if (!declarator.init_list.empty() || (declarator.init && type.is_array())) {
+                emit_local_array_init(declarator, type);
+            } else if (declarator.init) {
+                emit_expr(declarator.init.get());
+                text_ << "  lea rcx, [rbp - " << declarator.offset << "]\n";
+                store_to_rcx(type);
+            }
         }
         break;
     }
@@ -337,6 +823,108 @@ void CodeGenerator::emit_stmt(Stmt* stmt) {
         break;
     }
 
+    case StmtKind::ForEach: {
+        const Type iterable = type_of(stmt->expr.get());
+        if (!iterable.is_array()) {
+            error(stmt->loc, "range-for requires an array");
+            break;
+        }
+        const Type element = element_type(iterable);
+        const std::uint64_t length = iterable.array_length;
+        const std::uint64_t element_size = type_size(element);
+        auto& declarator = stmt->init->decls[0];
+
+        const std::string cond_label = make_label("foreach_cond");
+        const std::string step_label = make_label("foreach_step");
+        const std::string end_label = make_label("foreach_end");
+
+        emit_expr(stmt->expr.get());
+        text_ << "  lea rcx, [rbp - " << stmt->aux_offset << "]\n  mov [rcx], rax\n";
+        text_ << "  lea rcx, [rbp - " << stmt->index_offset << "]\n";
+        text_ << "  xor eax, eax\n  mov [rcx], rax\n";
+
+        scopes_.back()[declarator.name] =
+            VarInfo{declarator.type, declarator.offset, false};
+        break_labels_.push_back(end_label);
+        continue_labels_.push_back(step_label);
+
+        text_ << cond_label << ":\n";
+        text_ << "  lea rcx, [rbp - " << stmt->index_offset << "]\n  mov rax, [rcx]\n";
+        text_ << "  mov rcx, " << length << "\n  cmp rax, rcx\n  jge " << end_label << "\n";
+        text_ << "  lea rcx, [rbp - " << stmt->aux_offset << "]\n  mov rcx, [rcx]\n";
+        if (element_size > 1) {
+            text_ << "  imul rax, " << element_size << "\n";
+        }
+        text_ << "  add rcx, rax\n";
+        load_from_rcx(element);
+        text_ << "  lea rcx, [rbp - " << declarator.offset << "]\n";
+        store_to_rcx(declarator.type);
+
+        emit_stmt(stmt->body.get());
+
+        text_ << step_label << ":\n";
+        text_ << "  lea rcx, [rbp - " << stmt->index_offset << "]\n";
+        text_ << "  mov rax, [rcx]\n  inc rax\n  mov [rcx], rax\n";
+        text_ << "  jmp " << cond_label << "\n";
+        text_ << end_label << ":\n";
+        continue_labels_.pop_back();
+        break_labels_.pop_back();
+        break;
+    }
+
+    case StmtKind::Switch: {
+        const std::string end_label = make_label("switch_end");
+        std::vector<std::string> labels;
+        labels.reserve(stmt->cases.size());
+        for (std::size_t i = 0; i < stmt->cases.size(); ++i) {
+            labels.push_back(make_label("case"));
+        }
+
+        emit_expr(stmt->cond.get());
+        std::string default_label = end_label;
+        for (std::size_t i = 0; i < stmt->cases.size(); ++i) {
+            if (stmt->cases[i].is_default) {
+                default_label = labels[i];
+            }
+        }
+        for (std::size_t i = 0; i < stmt->cases.size(); ++i) {
+            const SwitchCase& current = stmt->cases[i];
+            if (current.is_default) {
+                continue;
+            }
+            text_ << "  mov rcx, " << current.low << "\n  cmp rax, rcx\n";
+            if (current.high == current.low) {
+                text_ << "  je " << labels[i] << "\n";
+            } else {
+                const std::string skip = make_label("case_skip");
+                text_ << "  jl " << skip << "\n";
+                text_ << "  mov rcx, " << current.high << "\n  cmp rax, rcx\n";
+                text_ << "  jle " << labels[i] << "\n";
+                text_ << skip << ":\n";
+            }
+        }
+        text_ << "  jmp " << default_label << "\n";
+
+        break_labels_.push_back(end_label);
+        for (std::size_t i = 0; i < stmt->cases.size(); ++i) {
+            text_ << labels[i] << ":\n";
+            for (const auto& child : stmt->cases[i].body) {
+                emit_stmt(child.get());
+            }
+        }
+        break_labels_.pop_back();
+        text_ << end_label << ":\n";
+        break;
+    }
+
+    case StmtKind::Goto:
+        text_ << "  jmp .Lgoto_" << goto_prefix_ << stmt->label << "\n";
+        break;
+
+    case StmtKind::Label:
+        text_ << ".Lgoto_" << goto_prefix_ << stmt->label << ":\n";
+        break;
+
     case StmtKind::DoWhile: {
         const std::string body_label = make_label("do_body");
         const std::string cond_label = make_label("do_cond");
@@ -383,13 +971,25 @@ Type CodeGenerator::type_of(const Expr* expr) const {
     switch (expr->kind) {
     case ExprKind::Int:
         return Type{BaseType::I64, 0, 0};
+    case ExprKind::Float:
+        return Type{BaseType::F64, 0, 0};
     case ExprKind::Char:
         return Type{BaseType::U8, 0, 0};
     case ExprKind::Str:
         return Type{BaseType::U8, 1, 0};
     case ExprKind::Var: {
         const VarInfo* info = lookup(expr->name);
-        return info != nullptr ? info->type : Type{BaseType::I64, 0, 0};
+        if (info != nullptr) {
+            return info->type;
+        }
+        const auto hint = local_types_.find(expr->name);
+        if (hint != local_types_.end()) {
+            return hint->second;
+        }
+        if (functions_.count(expr->name) != 0) {
+            return Type{BaseType::U8, 1, 0};
+        }
+        return Type{BaseType::I64, 0, 0};
     }
     case ExprKind::Unary:
         switch (expr->unary_op) {
@@ -431,18 +1031,24 @@ Type CodeGenerator::type_of(const Expr* expr) const {
     case ExprKind::Assign:
         return type_of(expr->lhs.get());
     case ExprKind::Call: {
-        const auto found = functions_.find(expr->name);
-        if (found != functions_.end()) {
-            return found->second.return_type;
+        if (!expr->name.empty()) {
+            const auto found = functions_.find(expr->name);
+            if (found != functions_.end()) {
+                return found->second.return_type;
+            }
         }
         return Type{BaseType::I64, 0, 0};
     }
     case ExprKind::Index:
         return element_type(type_of(expr->lhs.get()));
+    case ExprKind::Member:
+        return member_type(expr);
     case ExprKind::Cast:
         return expr->cast_type;
     case ExprKind::Sizeof:
         return Type{BaseType::U64, 0, 0};
+    case ExprKind::Ternary:
+        return type_of(expr->lhs.get());
     }
     return Type{BaseType::I64, 0, 0};
 }
@@ -520,6 +1126,10 @@ void CodeGenerator::emit_address(const Expr* expr) {
     if (expr->kind == ExprKind::Var) {
         const VarInfo* info = lookup(expr->name);
         if (info == nullptr) {
+            if (functions_.count(expr->name) != 0) {
+                text_ << "  lea rax, [rel " << expr->name << "]\n";
+                return;
+            }
             error(expr->loc, "unknown variable '" + expr->name + "'");
             text_ << "  xor eax, eax\n";
             return;
@@ -528,6 +1138,30 @@ void CodeGenerator::emit_address(const Expr* expr) {
             text_ << "  lea rax, [rel " << expr->name << "]\n";
         } else {
             text_ << "  lea rax, [rbp - " << info->offset << "]\n";
+        }
+        return;
+    }
+
+    if (expr->kind == ExprKind::Member) {
+        if (expr->arrow) {
+            emit_expr(expr->lhs.get());
+        } else {
+            emit_address(expr->lhs.get());
+        }
+        Type base = type_of(expr->lhs.get());
+        if (expr->arrow || base.pointer > 0) {
+            base = element_type(base);
+        }
+        if (base.is_array()) {
+            base = element_type(base);
+        }
+        const Field* field = find_field(base, expr->name);
+        if (field == nullptr) {
+            error(expr->loc, "unknown member '" + expr->name + "'");
+            return;
+        }
+        if (field->offset != 0) {
+            text_ << "  add rax, " << field->offset << "\n";
         }
         return;
     }
@@ -583,6 +1217,37 @@ void CodeGenerator::emit_binary(const Expr* expr) {
 
     const Type left = type_of(expr->lhs.get());
     const Type right = type_of(expr->rhs.get());
+
+    if (is_float_type(left) || is_float_type(right)) {
+        if (is_float_type(left)) {
+            text_ << "  movq xmm0, rax\n";
+        } else {
+            text_ << "  cvtsi2sd xmm0, rax\n";
+        }
+        if (is_float_type(right)) {
+            text_ << "  movq xmm1, rcx\n";
+        } else {
+            text_ << "  cvtsi2sd xmm1, rcx\n";
+        }
+        switch (expr->binary_op) {
+        case BinaryOp::Add: text_ << "  addsd xmm0, xmm1\n"; break;
+        case BinaryOp::Sub: text_ << "  subsd xmm0, xmm1\n"; break;
+        case BinaryOp::Mul: text_ << "  mulsd xmm0, xmm1\n"; break;
+        case BinaryOp::Div: text_ << "  divsd xmm0, xmm1\n"; break;
+        case BinaryOp::Lt: text_ << "  comisd xmm0, xmm1\n  setb al\n  movzx rax, al\n"; return;
+        case BinaryOp::Gt: text_ << "  comisd xmm0, xmm1\n  seta al\n  movzx rax, al\n"; return;
+        case BinaryOp::Le: text_ << "  comisd xmm0, xmm1\n  setbe al\n  movzx rax, al\n"; return;
+        case BinaryOp::Ge: text_ << "  comisd xmm0, xmm1\n  setae al\n  movzx rax, al\n"; return;
+        case BinaryOp::Eq: text_ << "  comisd xmm0, xmm1\n  sete al\n  movzx rax, al\n"; return;
+        case BinaryOp::Ne: text_ << "  comisd xmm0, xmm1\n  setne al\n  movzx rax, al\n"; return;
+        default:
+            error(expr->loc, "operator is not supported for F64");
+            return;
+        }
+        text_ << "  movq rax, xmm0\n";
+        return;
+    }
+
     if ((expr->binary_op == BinaryOp::Add || expr->binary_op == BinaryOp::Sub) &&
         left.is_pointer() && !right.is_pointer()) {
         const std::uint64_t scale = type_size(element_type(left));
@@ -662,32 +1327,196 @@ void CodeGenerator::emit_assign(const Expr* expr) {
 }
 
 void CodeGenerator::emit_call(const Expr* expr) {
-    const auto found = functions_.find(expr->name);
+    static const char* arg_regs[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
+
+    auto found = functions_.end();
+    if (!expr->name.empty()) {
+        found = functions_.find(expr->name);
+    }
+
     if (found == functions_.end()) {
+        // Indirect call through a function pointer expression.
+        if (expr->lhs != nullptr) {
+            std::vector<const Expr*> actual;
+            for (const auto& arg : expr->args) {
+                if (!arg) {
+                    error(expr->loc, "missing argument in indirect call");
+                    text_ << "  xor eax, eax\n";
+                    return;
+                }
+                actual.push_back(arg.get());
+            }
+            emit_indirect_call(expr, actual);
+            return;
+        }
         error(expr->loc, "unknown function '" + expr->name + "'");
         text_ << "  xor eax, eax\n";
         return;
     }
-    if (!found->second.variadic && expr->args.size() != found->second.params.size()) {
-        error(expr->loc, "function '" + expr->name + "' expects " +
-                             std::to_string(found->second.params.size()) + " argument(s)");
+
+    const FunctionInfo& info = found->second;
+
+    // Resolve every parameter position: explicit argument, or its default.
+    std::vector<const Expr*> actual;
+    if (info.variadic) {
+        for (const auto& arg : expr->args) {
+            if (!arg) {
+                error(expr->loc, "missing argument in call to '" + expr->name + "'");
+                text_ << "  xor eax, eax\n";
+                return;
+            }
+            actual.push_back(arg.get());
+        }
+    } else {
+        if (expr->args.size() > info.params.size()) {
+            error(expr->loc, "function '" + expr->name + "' expects at most " +
+                                 std::to_string(info.params.size()) + " argument(s)");
+            text_ << "  xor eax, eax\n";
+            return;
+        }
+        actual.assign(info.params.size(), nullptr);
+        for (std::size_t i = 0; i < expr->args.size(); ++i) {
+            actual[i] = expr->args[i].get();
+        }
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            if (actual[i] != nullptr) {
+                continue;
+            }
+            const Expr* fallback = i < info.defaults.size() ? info.defaults[i] : nullptr;
+            if (fallback == nullptr) {
+                error(expr->loc, "missing argument " + std::to_string(i + 1) +
+                                     " in call to '" + expr->name + "'");
+                text_ << "  xor eax, eax\n";
+                return;
+            }
+            actual[i] = fallback;
+        }
     }
-    if (expr->args.size() > 6) {
-        error(expr->loc, "more than 6 arguments are not supported");
+
+    const std::string target = info.asm_name.empty() ? expr->name : info.asm_name;
+
+    // HolyC `...` functions receive argc and a pointer to the argument array.
+    if (info.holyc_variadic) {
+        const std::size_t count = actual.size();
+        if (count > 0) {
+            text_ << "  sub rsp, " << count * 8 << "\n";
+            stack_depth_ += static_cast<int>(count);
+        }
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            emit_expr(actual[i]);
+            text_ << "  mov [rsp + " << i * 8 << "], rax\n";
+        }
+        text_ << "  mov rsi, rsp\n";
+        text_ << "  mov rdi, " << count << "\n";
+        text_ << "  xor eax, eax\n";
+        emit_direct_call(target);
+        if (count > 0) {
+            text_ << "  add rsp, " << count * 8 << "\n";
+            stack_depth_ -= static_cast<int>(count);
+        }
         return;
     }
 
-    static const char* arg_regs[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
-    for (const auto& arg : expr->args) {
-        emit_expr(arg.get());
-        push_rax();
+    struct Placement {
+        bool is_float = false;
+        int index = 0;
+    };
+    std::vector<Placement> placements;
+    placements.reserve(actual.size());
+    int integer_registers = 0;
+    int float_registers = 0;
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        Type type = type_of(actual[i]);
+        if (!info.variadic && i < info.params.size()) {
+            type = info.params[i];
+        }
+        Placement placement;
+        if (is_float_type(type)) {
+            placement.is_float = true;
+            placement.index = float_registers++;
+        } else {
+            placement.index = integer_registers++;
+        }
+        placements.push_back(placement);
     }
-    for (std::size_t i = expr->args.size(); i > 0; --i) {
-        pop_to(arg_regs[i - 1]);
+    if (integer_registers > 6 || float_registers > 6) {
+        error(expr->loc, "more than 6 register arguments are not supported");
+        return;
     }
 
-    text_ << "  xor eax, eax\n";
-    emit_direct_call(expr->name);
+    for (const Expr* arg : actual) {
+        emit_expr(arg);
+        push_rax();
+    }
+    for (std::size_t i = actual.size(); i > 0; --i) {
+        const Placement& placement = placements[i - 1];
+        pop_to("rax");
+        if (placement.is_float) {
+            text_ << "  movq xmm" << placement.index << ", rax\n";
+        } else {
+            text_ << "  mov " << arg_regs[placement.index] << ", rax\n";
+        }
+    }
+
+    // al carries the number of vector registers used for variadic calls.
+    text_ << "  mov eax, " << float_registers << "\n";
+    emit_direct_call(target);
+}
+
+void CodeGenerator::emit_indirect_call(const Expr* expr,
+                                       const std::vector<const Expr*>& args) {
+    static const char* arg_regs[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
+
+    const Expr* callee = expr->lhs.get();
+    // `(*fp)()` calls the function pointer itself, not the bytes it points at.
+    if (callee->kind == ExprKind::Unary && callee->unary_op == UnaryOp::Deref) {
+        callee = callee->lhs.get();
+    }
+    emit_expr(callee);
+    push_rax(); // callee address
+    struct Placement {
+        bool is_float = false;
+        int index = 0;
+    };
+    std::vector<Placement> placements;
+    int integer_registers = 0;
+    int float_registers = 0;
+    for (const Expr* arg : args) {
+        Placement placement;
+        if (is_float_type(type_of(arg))) {
+            placement.is_float = true;
+            placement.index = float_registers++;
+        } else {
+            placement.index = integer_registers++;
+        }
+        placements.push_back(placement);
+        emit_expr(arg);
+        push_rax();
+    }
+    if (integer_registers > 6 || float_registers > 6) {
+        error(expr->loc, "more than 6 register arguments are not supported");
+        return;
+    }
+
+    for (std::size_t i = args.size(); i > 0; --i) {
+        const Placement& placement = placements[i - 1];
+        pop_to("rax");
+        if (placement.is_float) {
+            text_ << "  movq xmm" << placement.index << ", rax\n";
+        } else {
+            text_ << "  mov " << arg_regs[placement.index] << ", rax\n";
+        }
+    }
+    pop_to("r11");
+    text_ << "  mov eax, " << float_registers << "\n";
+    const bool misaligned = (stack_depth_ % 2) != 0;
+    if (misaligned) {
+        text_ << "  sub rsp, 8\n";
+    }
+    text_ << "  call r11\n";
+    if (misaligned) {
+        text_ << "  add rsp, 8\n";
+    }
 }
 
 void CodeGenerator::emit_direct_call(const std::string& name) {
@@ -763,6 +1592,10 @@ void CodeGenerator::emit_expr(const Expr* expr) {
         text_ << "  mov rax, " << expr->int_value << "\n";
         break;
 
+    case ExprKind::Float:
+        text_ << "  mov rax, " << double_bits(expr->float_value) << "\n";
+        break;
+
     case ExprKind::Str:
         text_ << "  lea rax, [rel " << intern_string(expr->text) << "]\n";
         break;
@@ -795,7 +1628,11 @@ void CodeGenerator::emit_expr(const Expr* expr) {
         switch (expr->unary_op) {
         case UnaryOp::Neg:
             emit_expr(expr->lhs.get());
-            text_ << "  neg rax\n";
+            if (is_float_type(type_of(expr->lhs.get()))) {
+                text_ << "  btc rax, 63\n";
+            } else {
+                text_ << "  neg rax\n";
+            }
             break;
         case UnaryOp::Not:
             emit_expr(expr->lhs.get());
@@ -846,8 +1683,38 @@ void CodeGenerator::emit_expr(const Expr* expr) {
         load_from_rcx(element_type(type_of(expr->lhs.get())));
         break;
 
-    case ExprKind::Cast: {
+    case ExprKind::Member:
+        emit_address(expr);
+        text_ << "  mov rcx, rax\n";
+        load_from_rcx(member_type(expr));
+        break;
+
+    case ExprKind::Ternary: {
+        const std::string else_label = make_label("ternary_else");
+        const std::string end_label = make_label("ternary_end");
+        emit_expr(expr->cond.get());
+        text_ << "  test rax, rax\n  jz " << else_label << "\n";
         emit_expr(expr->lhs.get());
+        text_ << "  jmp " << end_label << "\n";
+        text_ << else_label << ":\n";
+        emit_expr(expr->rhs.get());
+        text_ << end_label << ":\n";
+        break;
+    }
+
+    case ExprKind::Cast: {
+        const Type source = type_of(expr->lhs.get());
+        emit_expr(expr->lhs.get());
+        const bool to_float = is_float_type(expr->cast_type);
+        const bool from_float = is_float_type(source);
+        if (to_float && !from_float) {
+            text_ << "  cvtsi2sd xmm0, rax\n  movq rax, xmm0\n";
+            break;
+        }
+        if (!to_float && from_float) {
+            text_ << "  movq xmm0, rax\n  cvttsd2si rax, xmm0\n";
+            break;
+        }
         const std::uint64_t size = type_size(expr->cast_type);
         const bool is_signed = is_signed_base(expr->cast_type.base);
         if (size == 1) {
@@ -865,6 +1732,45 @@ void CodeGenerator::emit_expr(const Expr* expr) {
         text_ << "  mov rax, " << type_size(target) << "\n";
         break;
     }
+    }
+}
+
+void CodeGenerator::emit_asm_blocks() {
+    for (std::size_t block = 0; block < program_.asm_blocks.size(); ++block) {
+        std::string text = program_.asm_blocks[block];
+        const std::string local_prefix = ".Lasm" + std::to_string(block) + "_";
+
+        // HolyC assembly uses `@@NN` for local labels.
+        std::string expanded;
+        for (std::size_t i = 0; i < text.size();) {
+            if (text[i] == '@' && i + 1 < text.size() && text[i + 1] == '@') {
+                expanded += local_prefix;
+                i += 2;
+            } else {
+                expanded.push_back(text[i]);
+                ++i;
+            }
+        }
+
+        // `label::` declares a global label.
+        std::string line;
+        std::istringstream lines(expanded);
+        while (std::getline(lines, line)) {
+            // NASM spells 64-bit GPR moves MOV, not the MASM MOVQ.
+            for (std::size_t at = line.find("MOVQ"); at != std::string::npos;
+                 at = line.find("MOVQ", at)) {
+                line.replace(at, 4, "MOV ");
+            }
+            std::size_t begin = line.find_first_not_of(" \t\r");
+            if (begin != std::string::npos && line.size() >= begin + 2 &&
+                line.compare(line.size() - 2, 2, "::") == 0) {
+                const std::string label = line.substr(begin, line.size() - begin - 2);
+                text_ << "global " << label << "\n" << label << ":\n";
+                continue;
+            }
+            text_ << line << "\n";
+        }
+        text_ << "\n";
     }
 }
 
@@ -889,10 +1795,22 @@ std::string CodeGenerator::generate() {
         return {};
     }
 
+    emit_asm_blocks();
+
     std::ostringstream out;
     out << "default rel\n\n";
-    out << "extern Printf\nextern Print\nextern PutS\nextern PutI64\nextern PutChar\n";
-    out << "extern Malloc\nextern Free\nextern Exit\n\n";
+    std::unordered_set<std::string> externs = {"Printf", "Print", "PutS", "PutI64",
+                                               "PutChar", "PutChars", "Malloc",
+                                               "MAlloc", "ReAlloc", "Free", "Exit"};
+    for (const auto& entry : functions_) {
+        if (!entry.second.defined && entry.second.asm_name.empty()) {
+            externs.insert(entry.first);
+        }
+    }
+    for (const std::string& name : externs) {
+        out << "extern " << name << "\n";
+    }
+    out << "\n";
     out << "section .text\n" << text_.str() << "\n";
     out << "section .data\n" << data_.str() << "\n";
     out << "section .bss\n" << bss_.str() << "\n";
