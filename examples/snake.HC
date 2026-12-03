@@ -2,9 +2,10 @@
 // The compiler must handle globals, arrays, functions, char output and loops.
 #define WIDTH 10
 #define HEIGHT 6
+#define MAX_SNAKE 32
 
-static I64 sx[32] = {2, 1, 0};
-static I64 sy[32] = {2, 2, 2};
+static I64 sx[MAX_SNAKE] = {2, 1, 0};
+static I64 sy[MAX_SNAKE] = {2, 2, 2};
 static I64 len = 3;
 static I64 fx[3] = {5, 7, 7};
 static I64 fy[3] = {2, 2, 4};
@@ -20,20 +21,20 @@ U0 Draw()
   }
 
   if (!over) {
-    grid[sy[0] * 10 + sx[0]] = '@';
+    grid[sy[0] * WIDTH + sx[0]] = '@';
     for (I64 i = 1; i < len; ++i) {
-      grid[sy[i] * 10 + sx[i]] = 'o';
+      grid[sy[i] * WIDTH + sx[i]] = 'o';
     }
   }
   for (I64 i = food; i < 3; ++i) {
-    grid[fy[i] * 10 + fx[i]] = '*';
+    grid[fy[i] * WIDTH + fx[i]] = '*';
   }
 
   "+----------+\n";
-  for (I64 y = 0; y < 6; ++y) {
+  for (I64 y = 0; y < HEIGHT; ++y) {
     PutChar('|');
-    for (I64 x = 0; x < 10; ++x) {
-      PutChar(grid[y * 10 + x]);
+    for (I64 x = 0; x < WIDTH; ++x) {
+      PutChar(grid[y * WIDTH + x]);
     }
     PutChar('|');
     PutChar('\n');

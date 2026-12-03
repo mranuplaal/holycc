@@ -110,6 +110,7 @@ private:
 
     std::string return_label_;
     std::string goto_prefix_;
+    Type current_return_type_;
     std::int64_t next_offset_ = 0;
     std::int64_t frame_size_ = 0;
     int stack_depth_ = 0;

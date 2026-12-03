@@ -325,5 +325,44 @@ int run_parser_tests() {
         CHECK(assembly.find("mask: dq 14") != std::string::npos);
     }
 
+    {
+        // libholyc: the core HolyC library is available without declarations.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "U8 buf[16];\n"
+            "StrCpy(buf, \"hi\");\n"
+            "I64 n = StrLen(buf);\n"
+            "I64 v = AtoI(\"-7\");\n"
+            "F64 r = Sqrt(9.0);\n"
+            "\"%s %d %f\\n\", buf, n, r;",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("extern StrLen") != std::string::npos);
+        CHECK(assembly.find("extern SPrint") != std::string::npos);
+        CHECK(assembly.find("call StrCpy") != std::string::npos);
+        CHECK(assembly.find("call Sqrt") != std::string::npos);
+        CHECK(assembly.find("movq rax, xmm0") != std::string::npos);
+        CHECK(assembly.find("movq xmm0, rax") != std::string::npos);
+    }
+
+    {
+        // A user function returning F64 moves the result into xmm0.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "F64 Half(F64 x) { return x / 2.0; }\n"
+            "F64 h = Half(5.0);",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("global Half") != std::string::npos);
+        CHECK(assembly.find("movq xmm0, rax") != std::string::npos);
+        CHECK(assembly.find("movq rax, xmm0") != std::string::npos);
+    }
+
     return 0;
 }

@@ -107,6 +107,11 @@ Supported:
   `#elifdef`, `#endif`, `#error` and `#include`.
 - Runtime: `Print`, `Printf`, `PutS`, `PutI64`, `PutChar`, `Malloc`, `Free`,
   `Exit`. `Print` and `Printf` are aliases for C `printf`.
+- **libholyc**, the always-linked userspace core of the HolyC standard library:
+  `StrLen`, `StrCpy`, `StrNCpy`, `StrCmp`, `StrNCmp`, `StrCat`, `StrChr`,
+  `StrStr`, `StrDup`, `StrUpper`, `StrLower`, `MemCpy`, `MemSet`, `MemCmp`,
+  `AtoI`, `AtoF`, `SPrint`, `MSize`, `AbsI64`, `MinI64`, `MaxI64`, `Sqrt`,
+  `Sin`, `Cos`, `Pow`.
 
 Not supported yet: JIT, TempleOS graphics and syscalls, full preprocessor
 macros with arguments.

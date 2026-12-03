@@ -165,6 +165,77 @@ void CodeGenerator::collect() {
     functions_["Exit"] = FunctionInfo{Type{BaseType::Void, 0, 0},
                                       {Type{BaseType::I64, 0, 0}}, false, true, {}};
 
+    // Core libholy: the userspace part of the HolyC standard library.
+    functions_["StrLen"] = FunctionInfo{Type{BaseType::I64, 0, 0},
+                                        {Type{BaseType::U8, 1, 0}}, false, true, {}};
+    functions_["StrCpy"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}},
+                                        false, true, {}};
+    functions_["StrNCpy"] = FunctionInfo{
+        Type{BaseType::U8, 1, 0},
+        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}, Type{BaseType::I64, 0, 0}},
+        false, true, {}};
+    functions_["StrCmp"] = FunctionInfo{Type{BaseType::I64, 0, 0},
+                                        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}},
+                                        false, true, {}};
+    functions_["StrNCmp"] = FunctionInfo{
+        Type{BaseType::I64, 0, 0},
+        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}, Type{BaseType::I64, 0, 0}},
+        false, true, {}};
+    functions_["StrCat"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}},
+                                        false, true, {}};
+    functions_["StrChr"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                        {Type{BaseType::U8, 1, 0}, Type{BaseType::I64, 0, 0}},
+                                        false, true, {}};
+    functions_["StrStr"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}},
+                                        false, true, {}};
+    functions_["StrDup"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                        {Type{BaseType::U8, 1, 0}}, false, true, {}};
+    functions_["StrUpper"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                          {Type{BaseType::U8, 1, 0}}, false, true, {}};
+    functions_["StrLower"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                          {Type{BaseType::U8, 1, 0}}, false, true, {}};
+    functions_["MemCpy"] = FunctionInfo{
+        Type{BaseType::U8, 1, 0},
+        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}, Type{BaseType::I64, 0, 0}},
+        false, true, {}};
+    functions_["MemSet"] = FunctionInfo{
+        Type{BaseType::U8, 1, 0},
+        {Type{BaseType::U8, 1, 0}, Type{BaseType::I64, 0, 0}, Type{BaseType::I64, 0, 0}},
+        false, true, {}};
+    functions_["MemCmp"] = FunctionInfo{
+        Type{BaseType::I64, 0, 0},
+        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}, Type{BaseType::I64, 0, 0}},
+        false, true, {}};
+    functions_["AtoI"] = FunctionInfo{Type{BaseType::I64, 0, 0},
+                                      {Type{BaseType::U8, 1, 0}}, false, true, {}};
+    functions_["AtoF"] = FunctionInfo{Type{BaseType::F64, 0, 0},
+                                      {Type{BaseType::U8, 1, 0}}, false, true, {}};
+    functions_["SPrint"] = FunctionInfo{Type{BaseType::I64, 0, 0},
+                                        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}},
+                                        true, true, {}};
+    functions_["MSize"] = FunctionInfo{Type{BaseType::I64, 0, 0},
+                                       {Type{BaseType::U8, 1, 0}}, false, true, {}};
+    functions_["AbsI64"] = FunctionInfo{Type{BaseType::I64, 0, 0},
+                                        {Type{BaseType::I64, 0, 0}}, false, true, {}};
+    functions_["MinI64"] = FunctionInfo{
+        Type{BaseType::I64, 0, 0},
+        {Type{BaseType::I64, 0, 0}, Type{BaseType::I64, 0, 0}}, false, true, {}};
+    functions_["MaxI64"] = FunctionInfo{
+        Type{BaseType::I64, 0, 0},
+        {Type{BaseType::I64, 0, 0}, Type{BaseType::I64, 0, 0}}, false, true, {}};
+    functions_["Sqrt"] = FunctionInfo{Type{BaseType::F64, 0, 0},
+                                      {Type{BaseType::F64, 0, 0}}, false, true, {}};
+    functions_["Sin"] = FunctionInfo{Type{BaseType::F64, 0, 0},
+                                     {Type{BaseType::F64, 0, 0}}, false, true, {}};
+    functions_["Cos"] = FunctionInfo{Type{BaseType::F64, 0, 0},
+                                     {Type{BaseType::F64, 0, 0}}, false, true, {}};
+    functions_["Pow"] = FunctionInfo{
+        Type{BaseType::F64, 0, 0},
+        {Type{BaseType::F64, 0, 0}, Type{BaseType::F64, 0, 0}}, false, true, {}};
+
     for (const auto& function : program_.functions) {
         if (functions_.count(function->name) != 0) {
             error(function->loc, "redefinition of '" + function->name + "'");
@@ -321,7 +392,7 @@ void CodeGenerator::infer_auto_return(FunctionDecl& function) {
             if (expr->lhs != nullptr) {
                 const Type callee = infer(expr->lhs.get());
                 if (callee.pointer > 0) {
-                    return Type{BaseType::I64, 0, 0};
+                    return element_type(callee);
                 }
             }
             return Type{BaseType::I64, 0, 0};
@@ -671,6 +742,7 @@ void CodeGenerator::emit_function(FunctionDecl& function) {
     frame_size_ = 0;
     return_label_ = make_label("ret");
     goto_prefix_ = function.name + "_";
+    current_return_type_ = function.return_type;
 
     static const char* arg_regs[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
 
@@ -1045,6 +1117,9 @@ void CodeGenerator::emit_stmt(Stmt* stmt) {
     case StmtKind::Return:
         if (stmt->expr) {
             emit_expr(stmt->expr.get());
+            if (is_float_type(current_return_type_)) {
+                text_ << "  movq xmm0, rax\n";
+            }
         }
         text_ << "  jmp " << return_label_ << "\n";
         break;
@@ -1545,6 +1620,9 @@ void CodeGenerator::emit_call(const Expr* expr) {
     // al carries the number of vector registers used for variadic calls.
     text_ << "  mov eax, " << float_registers << "\n";
     emit_direct_call(target);
+    if (is_float_type(info.return_type)) {
+        text_ << "  movq rax, xmm0\n";
+    }
 }
 
 void CodeGenerator::emit_indirect_call(const Expr* expr,
@@ -1600,6 +1678,10 @@ void CodeGenerator::emit_indirect_call(const Expr* expr,
     text_ << "  call r11\n";
     if (misaligned) {
         text_ << "  add rsp, 8\n";
+    }
+    const Type callee_type = type_of(callee);
+    if (callee_type.pointer > 0 && is_float_type(element_type(callee_type))) {
+        text_ << "  movq rax, xmm0\n";
     }
 }
 
@@ -1883,9 +1965,13 @@ std::string CodeGenerator::generate() {
 
     std::ostringstream out;
     out << "default rel\n\n";
-    std::unordered_set<std::string> externs = {"Printf", "Print", "PutS", "PutI64",
-                                               "PutChar", "PutChars", "Malloc",
-                                               "MAlloc", "ReAlloc", "Free", "Exit"};
+    std::unordered_set<std::string> externs = {
+        "Printf", "Print", "PutS", "PutI64", "PutChar", "PutChars", "Malloc",
+        "MAlloc", "ReAlloc", "Free", "Exit",
+        "StrLen", "StrCpy", "StrNCpy", "StrCmp", "StrNCmp", "StrCat", "StrChr",
+        "StrStr", "StrDup", "StrUpper", "StrLower", "MemCpy", "MemSet", "MemCmp",
+        "AtoI", "AtoF", "SPrint", "MSize", "AbsI64", "MinI64", "MaxI64", "Sqrt",
+        "Sin", "Cos", "Pow"};
     for (const auto& entry : functions_) {
         if (!entry.second.defined && entry.second.asm_name.empty()) {
             externs.insert(entry.first);
