@@ -26,7 +26,6 @@ extern realloc
 extern free
 extern exit
 extern strtod
-extern malloc_usable_size
 extern sin
 extern cos
 extern pow
@@ -78,16 +77,54 @@ Print:
     jmp printf
 
 Malloc:
-    jmp malloc
+    add rdi, 8
+    push rdi
+    call malloc
+    pop rcx
+    test rax, rax
+    jz .done
+    sub rcx, 8
+    mov [rax], rcx
+    add rax, 8
+.done:
+    ret
 
 MAlloc:
-    jmp malloc
+    jmp Malloc
 
 ReAlloc:
-    jmp realloc
+    test rdi, rdi
+    jz .alloc
+    test rsi, rsi
+    jnz .grow
+    sub rdi, 8
+    call free
+    xor eax, eax
+    ret
+.grow:
+    sub rdi, 8
+    add rsi, 8
+    push rsi
+    call realloc
+    pop rcx
+    test rax, rax
+    jz .done
+    sub rcx, 8
+    mov [rax], rcx
+    add rax, 8
+.done:
+    ret
+.alloc:
+    mov rdi, rsi
+    jmp Malloc
 
 Free:
+    test rdi, rdi
+    jz .done
+    sub rdi, 8
     jmp free
+.done:
+    ret
 
 Exit:
     jmp exit
@@ -282,12 +319,15 @@ StrDup:
     call StrLen
     mov r13, rax
     lea rdi, [rax + 1]
-    call malloc
+    call Malloc
+    test rax, rax
+    jz .done
     mov rdi, rax
     mov rsi, r12
     mov rcx, r13
     inc rcx
     rep movsb
+.done:
     pop r13
     pop r12
     pop rbp
@@ -415,7 +455,13 @@ SPrint:
 
 ; I64 MSize(U0 *ptr)
 MSize:
-    jmp malloc_usable_size
+    test rdi, rdi
+    jz .zero
+    mov rax, [rdi - 8]
+    ret
+.zero:
+    xor eax, eax
+    ret
 
 ; I64 AbsI64(I64 x)
 AbsI64:
@@ -568,6 +614,13 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+
+#if defined(_WIN32)
+    std::cerr << "holycc: executable output needs a Linux host: the runtime uses the\n"
+                 "        SysV ELF64 ABI. Emit assembly with -S and assemble it on\n"
+                 "        Linux with `nasm -f elf64`.\n";
+    return 1;
+#endif
 
     const std::filesystem::path input_path(input);
     std::filesystem::path executable = output.empty()

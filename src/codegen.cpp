@@ -827,13 +827,28 @@ void CodeGenerator::emit_top_level() {
     auto body = std::make_unique<Stmt>();
     body->kind = StmtKind::Block;
     body->loc = script.loc;
-    for (auto& init : global_inits_) {
-        body->stmts.push_back(std::move(init));
-    }
-    global_inits_.clear();
+    // HolyC runs top-level code in source order, so a global whose initializer
+    // is not a compile-time constant must be assigned at the point where it is
+    // declared, not before the surrounding statements.
+    const auto earlier = [](const SourceLoc& a, const SourceLoc& b) {
+        if (a.line != b.line) {
+            return a.line < b.line;
+        }
+        return a.column < b.column;
+    };
+
+    std::size_t next_init = 0;
     for (auto& statement : program_.top_level) {
+        while (next_init < global_inits_.size() &&
+               earlier(global_inits_[next_init]->loc, statement->loc)) {
+            body->stmts.push_back(std::move(global_inits_[next_init++]));
+        }
         body->stmts.push_back(std::move(statement));
     }
+    while (next_init < global_inits_.size()) {
+        body->stmts.push_back(std::move(global_inits_[next_init++]));
+    }
+    global_inits_.clear();
     program_.top_level.clear();
     script.body = std::move(body);
 

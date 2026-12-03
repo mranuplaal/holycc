@@ -344,6 +344,13 @@ int run_parser_tests() {
         CHECK(assembly.find("extern SPrint") != std::string::npos);
         CHECK(assembly.find("call StrCpy") != std::string::npos);
         CHECK(assembly.find("call Sqrt") != std::string::npos);
+        // Top-level statements keep source order: the buffer is filled before
+        // the global initialized from StrLen(buf) is assigned.
+        const auto copy_at = assembly.find("call StrCpy");
+        const auto length_at = assembly.find("call StrLen");
+        CHECK(copy_at != std::string::npos);
+        CHECK(length_at != std::string::npos);
+        CHECK(copy_at < length_at);
         CHECK(assembly.find("movq rax, xmm0") != std::string::npos);
         CHECK(assembly.find("movq xmm0, rax") != std::string::npos);
     }
