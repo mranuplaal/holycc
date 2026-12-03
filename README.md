@@ -6,6 +6,10 @@ TempleOS in — targeting x86-64 Linux.
 It is written in C++20 and emits NASM assembly. The generated program is
 assembled with `nasm` and linked with `gcc` (for `printf`, `malloc` and `free`).
 
+Executables are ELF64 and use the SysV ABI, so `-o` needs a Linux host. On other
+hosts `holycc -S` still emits assembly, which can be assembled and linked on
+Linux with `nasm -f elf64`.
+
 ```
 $ ./holycc examples/fib.HC -o fib
 $ ./fib
