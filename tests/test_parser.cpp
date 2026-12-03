@@ -371,5 +371,22 @@ int run_parser_tests() {
         CHECK(assembly.find("movq rax, xmm0") != std::string::npos);
     }
 
+    {
+        // Unsigned values use logical shifts and unsigned division.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "U64 u = 1;\n"
+            "U64 shifted = u >> 1;\n"
+            "U64 divided = u / 2;\n"
+            "U64 remainder = u % 2;",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("shr rax, cl") != std::string::npos);
+        CHECK(assembly.find("xor edx, edx\n  div rcx") != std::string::npos);
+    }
+
     return 0;
 }

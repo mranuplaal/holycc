@@ -46,7 +46,9 @@ MemMove(source + 1, source, 5);
 "%f %f %f %f\n", Sin(0.0), Cos(0.0), Tan(0.0), Log(1.0);
 
 SeedRand(1);
-"%ld %ld\n", Rand(), Rand();
+I64 r1 = Rand();
+I64 r2 = Rand();
+"%ld %ld\n", r1, r2;
 
 FileWrite("native_lib.tmp", "hello file", 10);
 I64 file_size = 0;

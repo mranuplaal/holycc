@@ -1455,10 +1455,28 @@ void CodeGenerator::emit_binary(const Expr* expr) {
     case BinaryOp::Add: text_ << "  add rax, rcx\n"; break;
     case BinaryOp::Sub: text_ << "  sub rax, rcx\n"; break;
     case BinaryOp::Mul: text_ << "  imul rax, rcx\n"; break;
-    case BinaryOp::Div: text_ << "  cqo\n  idiv rcx\n"; break;
-    case BinaryOp::Mod: text_ << "  cqo\n  idiv rcx\n  mov rax, rdx\n"; break;
+    case BinaryOp::Div:
+        if (is_signed_base(type_of(expr->lhs.get()).base)) {
+            text_ << "  cqo\n  idiv rcx\n";
+        } else {
+            text_ << "  xor edx, edx\n  div rcx\n";
+        }
+        break;
+    case BinaryOp::Mod:
+        if (is_signed_base(type_of(expr->lhs.get()).base)) {
+            text_ << "  cqo\n  idiv rcx\n  mov rax, rdx\n";
+        } else {
+            text_ << "  xor edx, edx\n  div rcx\n  mov rax, rdx\n";
+        }
+        break;
     case BinaryOp::Shl: text_ << "  shl rax, cl\n"; break;
-    case BinaryOp::Shr: text_ << "  sar rax, cl\n"; break;
+    case BinaryOp::Shr:
+        if (is_signed_base(type_of(expr->lhs.get()).base)) {
+            text_ << "  sar rax, cl\n";
+        } else {
+            text_ << "  shr rax, cl\n";
+        }
+        break;
     case BinaryOp::BitAnd: text_ << "  and rax, rcx\n"; break;
     case BinaryOp::BitOr: text_ << "  or rax, rcx\n"; break;
     case BinaryOp::BitXor: text_ << "  xor rax, rcx\n"; break;
@@ -1508,10 +1526,28 @@ void CodeGenerator::emit_assign(const Expr* expr) {
     case AssignOp::Add: text_ << "  add rax, rcx\n"; break;
     case AssignOp::Sub: text_ << "  sub rax, rcx\n"; break;
     case AssignOp::Mul: text_ << "  imul rax, rcx\n"; break;
-    case AssignOp::Div: text_ << "  cqo\n  idiv rcx\n"; break;
-    case AssignOp::Mod: text_ << "  cqo\n  idiv rcx\n  mov rax, rdx\n"; break;
+    case AssignOp::Div:
+        if (is_signed_base(target.base)) {
+            text_ << "  cqo\n  idiv rcx\n";
+        } else {
+            text_ << "  xor edx, edx\n  div rcx\n";
+        }
+        break;
+    case AssignOp::Mod:
+        if (is_signed_base(target.base)) {
+            text_ << "  cqo\n  idiv rcx\n  mov rax, rdx\n";
+        } else {
+            text_ << "  xor edx, edx\n  div rcx\n  mov rax, rdx\n";
+        }
+        break;
     case AssignOp::Shl: text_ << "  shl rax, cl\n"; break;
-    case AssignOp::Shr: text_ << "  sar rax, cl\n"; break;
+    case AssignOp::Shr:
+        if (is_signed_base(target.base)) {
+            text_ << "  sar rax, cl\n";
+        } else {
+            text_ << "  shr rax, cl\n";
+        }
+        break;
     case AssignOp::BitAnd: text_ << "  and rax, rcx\n"; break;
     case AssignOp::BitOr: text_ << "  or rax, rcx\n"; break;
     case AssignOp::BitXor: text_ << "  xor rax, rcx\n"; break;

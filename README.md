@@ -111,11 +111,24 @@ Supported:
   `#elifdef`, `#endif`, `#error` and `#include`.
 - Runtime: `Print`, `Printf`, `PutS`, `PutI64`, `PutChar`, `Malloc`, `Free`,
   `Exit`. `Print` and `Printf` are aliases for C `printf`.
-- **libholyc**, the always-linked userspace core of the HolyC standard library:
-  `StrLen`, `StrCpy`, `StrNCpy`, `StrCmp`, `StrNCmp`, `StrCat`, `StrChr`,
-  `StrStr`, `StrDup`, `StrUpper`, `StrLower`, `MemCpy`, `MemSet`, `MemCmp`,
-  `AtoI`, `AtoF`, `SPrint`, `MSize`, `AbsI64`, `MinI64`, `MaxI64`, `Sqrt`,
-  `Sin`, `Cos`, `Pow`.
+- **libholyc**, the TempleOS-native routines, always in scope with no include:
+  - memory: `MAlloc`, `CAlloc`, `ReAlloc`, `Free`, `MSize`, `MemCpy`,
+    `MemMove`, `MemSet`, `MemCmp`
+  - strings: `StrLen`, `StrCpy`, `StrNCpy`, `StrCmp`, `StrNCmp`, `StrICmp`,
+    `StrNICmp`, `StrCat`, `StrNCat`, `StrChr`, `StrRChr`, `StrStr`, `StrFind`,
+    `StrHash`, `StrNew`, `StrOcc`, `StrFirstOcc`, `StrLastOcc`, `StrReverse`,
+    `StrFirstRem`, `StrLastRem`, `I64ToStr`, `U64ToStr`, `StrIntToHex`,
+    `ToUpper`, `ToLower`, `IsSpace`, `IsDigit`, `IsAlpha`
+  - conversion: `AtoI`, `AtoF`, `SPrint`
+  - math: `Abs`, `MinI64`, `MaxI64`, `Sqrt`, `Pow`, `Sin`, `Cos`, `Tan`,
+    `Asin`, `Acos`, `Atan`, `Atan2`, `Sinh`, `Cosh`, `Tanh`, `Exp`, `Log`,
+    `Log10`, `Log2`, `Fabs`, `Floor`, `Ceil`, `Round`, `Trunc`, `Fmod`,
+    `Hypot`, `Cbrt`
+  - random: `SeedRand`, `Rand`
+  - files: `FileRead`, `FileWrite`, `MkDir`, `Rm`, `Cd`
+
+`lib/libholyc.HC` is written in HolyC and compiled into every program, the
+way TempleOS keeps its kernel routines in one global namespace.
 
 Not supported yet: JIT, TempleOS graphics and syscalls, full preprocessor
 macros with arguments.
