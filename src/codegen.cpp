@@ -43,6 +43,91 @@ std::uint64_t double_bits(double value) {
     return bits;
 }
 
+std::uint64_t mask_for_size(std::uint64_t size) {
+    if (size >= 8) {
+        return ~static_cast<std::uint64_t>(0);
+    }
+    return (static_cast<std::uint64_t>(1) << (size * 8)) - 1;
+}
+
+// Folds integer constant expressions such as `-1` or `1 << 10`.
+bool const_int(const Expr* expr, std::uint64_t& value) {    if (expr == nullptr) {
+        return false;
+    }
+    switch (expr->kind) {
+    case ExprKind::Int:
+    case ExprKind::Char:
+        value = expr->int_value;
+        return true;
+    case ExprKind::Cast:
+        return const_int(expr->lhs.get(), value);
+    case ExprKind::Unary: {
+        std::uint64_t inner = 0;
+        if (!const_int(expr->lhs.get(), inner)) {
+            return false;
+        }
+        switch (expr->unary_op) {
+        case UnaryOp::Neg:
+            value = static_cast<std::uint64_t>(-static_cast<std::int64_t>(inner));
+            return true;
+        case UnaryOp::Not:
+            value = inner == 0 ? 1 : 0;
+            return true;
+        case UnaryOp::BitNot:
+            value = ~inner;
+            return true;
+        default:
+            return false;
+        }
+    }
+    case ExprKind::Binary: {
+        std::uint64_t lhs = 0;
+        std::uint64_t rhs = 0;
+        if (!const_int(expr->lhs.get(), lhs) || !const_int(expr->rhs.get(), rhs)) {
+            return false;
+        }
+        const std::int64_t slhs = static_cast<std::int64_t>(lhs);
+        const std::int64_t srhs = static_cast<std::int64_t>(rhs);
+        switch (expr->binary_op) {
+        case BinaryOp::Add: value = lhs + rhs; return true;
+        case BinaryOp::Sub: value = lhs - rhs; return true;
+        case BinaryOp::Mul: value = lhs * rhs; return true;
+        case BinaryOp::Div:
+            if (srhs == 0) return false;
+            value = static_cast<std::uint64_t>(slhs / srhs);
+            return true;
+        case BinaryOp::Mod:
+            if (srhs == 0) return false;
+            value = static_cast<std::uint64_t>(slhs % srhs);
+            return true;
+        case BinaryOp::Shl: value = lhs << (rhs & 63); return true;
+        case BinaryOp::Shr: value = lhs >> (rhs & 63); return true;
+        case BinaryOp::BitAnd: value = lhs & rhs; return true;
+        case BinaryOp::BitOr: value = lhs | rhs; return true;
+        case BinaryOp::BitXor: value = lhs ^ rhs; return true;
+        case BinaryOp::Lt: value = slhs < srhs; return true;
+        case BinaryOp::Gt: value = slhs > srhs; return true;
+        case BinaryOp::Le: value = slhs <= srhs; return true;
+        case BinaryOp::Ge: value = slhs >= srhs; return true;
+        case BinaryOp::Eq: value = lhs == rhs; return true;
+        case BinaryOp::Ne: value = lhs != rhs; return true;
+        case BinaryOp::LogAnd: value = (lhs != 0 && rhs != 0); return true;
+        case BinaryOp::LogOr: value = (lhs != 0 || rhs != 0); return true;
+        }
+        return false;
+    }
+    case ExprKind::Ternary: {
+        std::uint64_t condition = 0;
+        if (!const_int(expr->cond.get(), condition)) {
+            return false;
+        }
+        return const_int(condition != 0 ? expr->lhs.get() : expr->rhs.get(), value);
+    }
+    default:
+        return false;
+    }
+}
+
 } // namespace
 
 CodeGenerator::CodeGenerator(Program& program, Diagnostics& diagnostics)
@@ -353,12 +438,11 @@ void CodeGenerator::emit_global(GlobalDecl& global) {
                 if (has_list) {
                     if (i < declarator.init_list.size()) {
                         const Expr* init = declarator.init_list[i].get();
-                        if (init->kind != ExprKind::Int && init->kind != ExprKind::Char) {
+                        if (!const_int(init, value)) {
                             error(init->loc,
                                   "global array initializer must be an integer constant");
                             return;
                         }
-                        value = init->int_value;
                     }
                 } else if (has_string && element_size == 1) {
                     if (i < declarator.init->text.size()) {
@@ -368,15 +452,15 @@ void CodeGenerator::emit_global(GlobalDecl& global) {
                     error(declarator.init->loc, "string initializer requires a U8 array");
                     return;
                 }
-                data_ << directive << value << "\n";
+                data_ << directive << (value & mask_for_size(element_size)) << "\n";
             }
             continue;
         }
 
         if (declarator.init) {
             const Expr* init = declarator.init.get();
-            if ((init->kind == ExprKind::Int || init->kind == ExprKind::Char) &&
-                !is_float_type(type)) {
+            std::uint64_t constant = 0;
+            if (!is_float_type(type) && const_int(init, constant)) {
                 data_ << declarator.name << ":";
                 switch (size) {
                 case 1: data_ << " db "; break;
@@ -384,7 +468,7 @@ void CodeGenerator::emit_global(GlobalDecl& global) {
                 case 4: data_ << " dd "; break;
                 default: data_ << " dq "; break;
                 }
-                data_ << init->int_value << "\n";
+                data_ << (constant & mask_for_size(size)) << "\n";
                 continue;
             }
             if (init->kind == ExprKind::Float && is_float_type(type)) {

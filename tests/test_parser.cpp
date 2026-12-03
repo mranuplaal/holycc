@@ -306,5 +306,24 @@ int run_parser_tests() {
         CHECK(output.find("I64 m = 42;") != std::string::npos);
     }
 
+    {
+        // Constant folding in global initializers, including negatives and
+        // shifts, with values truncated to the declared element size.
+        holycc::Diagnostics diagnostics;
+        holycc::Program program = parse_source(
+            "static I8 moves[2] = {-1, -2};\n"
+            "I64 limit = 1 << 10;\n"
+            "I64 mask = (3 + 4) * 2;",
+            diagnostics);
+        CHECK(!diagnostics.has_errors());
+        holycc::CodeGenerator codegen(program, diagnostics);
+        const std::string assembly = codegen.generate();
+        CHECK(!diagnostics.has_errors());
+        CHECK(assembly.find("db 255") != std::string::npos);
+        CHECK(assembly.find("db 254") != std::string::npos);
+        CHECK(assembly.find("limit: dq 1024") != std::string::npos);
+        CHECK(assembly.find("mask: dq 14") != std::string::npos);
+    }
+
     return 0;
 }
