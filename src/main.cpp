@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -12,6 +13,7 @@
 #include "holycc/lexer.hpp"
 #include "holycc/parser.hpp"
 #include "holycc/preprocessor.hpp"
+#include "libholyc_source.hpp"
 
 namespace {
 
@@ -29,6 +31,26 @@ extern strtod
 extern sin
 extern cos
 extern pow
+extern tan
+extern asin
+extern acos
+extern atan
+extern atan2
+extern sinh
+extern cosh
+extern tanh
+extern exp
+extern log
+extern log10
+extern log2
+extern fabs
+extern floor
+extern ceil
+extern round
+extern trunc
+extern fmod
+extern hypot
+extern cbrt
 
 global Printf
 global Print
@@ -38,6 +60,7 @@ global PutChar
 global PutChars
 global Malloc
 global MAlloc
+global CAlloc
 global ReAlloc
 global Free
 global Exit
@@ -54,6 +77,7 @@ global StrDup
 global StrUpper
 global StrLower
 global MemCpy
+global MemMove
 global MemSet
 global MemCmp
 global AtoI
@@ -67,6 +91,26 @@ global Sqrt
 global Sin
 global Cos
 global Pow
+global Tan
+global Asin
+global Acos
+global Atan
+global Atan2
+global Sinh
+global Cosh
+global Tanh
+global Exp
+global Log
+global Log10
+global Log2
+global Fabs
+global Floor
+global Ceil
+global Round
+global Trunc
+global Fmod
+global Hypot
+global Cbrt
 
 section .text
 
@@ -91,6 +135,28 @@ Malloc:
 
 MAlloc:
     jmp Malloc
+
+; U0 *CAlloc(U64 size)
+CAlloc:
+    push rbp
+    mov rbp, rsp
+    push r12
+    push r13
+    mov r12, rdi
+    call Malloc
+    test rax, rax
+    jz .done
+    mov r13, rax
+    mov rdi, rax
+    xor esi, esi
+    mov rdx, r12
+    call MemSet
+    mov rax, r13
+.done:
+    pop r13
+    pop r12
+    pop rbp
+    ret
 
 ReAlloc:
     test rdi, rdi
@@ -378,6 +444,29 @@ MemCpy:
     rep movsb
     ret
 
+; U8 *MemMove(U8 *dst, U8 *src, I64 n)
+MemMove:
+    mov rax, rdi
+    test rdx, rdx
+    jz .done
+    cmp rdi, rsi
+    jbe .forward
+    lea rdi, [rdi + rdx - 1]
+    lea rsi, [rsi + rdx - 1]
+.back:
+    mov cl, [rsi]
+    mov [rdi], cl
+    dec rdi
+    dec rsi
+    dec rdx
+    jnz .back
+    ret
+.forward:
+    mov rcx, rdx
+    rep movsb
+.done:
+    ret
+
 ; U8 *MemSet(U8 *dst, I64 value, I64 n)
 MemSet:
     mov r8, rdi
@@ -500,6 +589,66 @@ Cos:
 Pow:
     jmp pow
 
+Tan:
+    jmp tan
+
+Asin:
+    jmp asin
+
+Acos:
+    jmp acos
+
+Atan:
+    jmp atan
+
+Atan2:
+    jmp atan2
+
+Sinh:
+    jmp sinh
+
+Cosh:
+    jmp cosh
+
+Tanh:
+    jmp tanh
+
+Exp:
+    jmp exp
+
+Log:
+    jmp log
+
+Log10:
+    jmp log10
+
+Log2:
+    jmp log2
+
+Fabs:
+    jmp fabs
+
+Floor:
+    jmp floor
+
+Ceil:
+    jmp ceil
+
+Round:
+    jmp round
+
+Trunc:
+    jmp trunc
+
+Fmod:
+    jmp fmod
+
+Hypot:
+    jmp hypot
+
+Cbrt:
+    jmp cbrt
+
 section .rodata
 fmt_s: db "%s", 0
 fmt_d: db "%ld", 0
@@ -512,6 +661,24 @@ std::string quote(const std::filesystem::path& path) {
 
 bool run_command(const std::string& command) {
     return std::system(command.c_str()) == 0;
+}
+
+// libholyc is compiled from HolyC source into every program, mirroring the
+// TempleOS model where the kernel's routines live in one global namespace and
+// need no includes. The source is prepended before parsing so the parser knows
+// its classes; diagnostics subtract the prefix when reporting user locations.
+void print_diagnostics(const holycc::Diagnostics& diagnostics,
+                       const std::string& input,
+                       std::uint32_t line_offset) {
+    for (const holycc::Diagnostic& error : diagnostics.errors()) {
+        if (error.loc.line <= line_offset) {
+            std::cerr << "holycc: internal libholyc error at line " << error.loc.line
+                      << ": " << error.message << "\n";
+            continue;
+        }
+        std::cerr << input << ":" << (error.loc.line - line_offset) << ":"
+                  << error.loc.column << ": error: " << error.message << "\n";
+    }
 }
 
 void print_usage() {
@@ -584,12 +751,19 @@ int main(int argc, char** argv) {
     holycc::Preprocessor preprocessor(diagnostics, std::filesystem::path(input));
     const std::string processed =
         preprocessor.process(source, std::filesystem::path(input));
-    holycc::Lexer lexer(processed, diagnostics);
+
+    const std::string library_prefix =
+        std::string(holycc::kLibholycSource) + "\n";
+    const auto library_lines = static_cast<std::uint32_t>(
+        std::count(library_prefix.begin(), library_prefix.end(), '\n'));
+    const std::string combined = library_prefix + processed;
+
+    holycc::Lexer lexer(combined, diagnostics);
     holycc::Parser parser(lexer.tokenize(), diagnostics);
     holycc::Program program = parser.parse_program();
 
     if (diagnostics.has_errors()) {
-        diagnostics.print(input, std::cerr);
+        print_diagnostics(diagnostics, input, library_lines);
         return 1;
     }
 
@@ -597,7 +771,7 @@ int main(int argc, char** argv) {
     const std::string assembly = codegen.generate();
 
     if (diagnostics.has_errors()) {
-        diagnostics.print(input, std::cerr);
+        print_diagnostics(diagnostics, input, library_lines);
         return 1;
     }
 

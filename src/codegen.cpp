@@ -209,6 +209,12 @@ void CodeGenerator::collect() {
         Type{BaseType::I64, 0, 0},
         {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}, Type{BaseType::I64, 0, 0}},
         false, true, {}};
+    functions_["CAlloc"] = FunctionInfo{Type{BaseType::U8, 1, 0},
+                                        {Type{BaseType::U64, 0, 0}}, false, true, {}};
+    functions_["MemMove"] = FunctionInfo{
+        Type{BaseType::U8, 1, 0},
+        {Type{BaseType::U8, 1, 0}, Type{BaseType::U8, 1, 0}, Type{BaseType::I64, 0, 0}},
+        false, true, {}};
     functions_["AtoI"] = FunctionInfo{Type{BaseType::I64, 0, 0},
                                       {Type{BaseType::U8, 1, 0}}, false, true, {}};
     functions_["AtoF"] = FunctionInfo{Type{BaseType::F64, 0, 0},
@@ -220,6 +226,10 @@ void CodeGenerator::collect() {
                                        {Type{BaseType::U8, 1, 0}}, false, true, {}};
     functions_["AbsI64"] = FunctionInfo{Type{BaseType::I64, 0, 0},
                                         {Type{BaseType::I64, 0, 0}}, false, true, {}};
+    // NASM reserves the bare name Abs, so the symbol is AbsI64.
+    functions_["Abs"] = FunctionInfo{Type{BaseType::I64, 0, 0},
+                                     {Type{BaseType::I64, 0, 0}}, false, true, {}};
+    functions_["Abs"].asm_name = "AbsI64";
     functions_["MinI64"] = FunctionInfo{
         Type{BaseType::I64, 0, 0},
         {Type{BaseType::I64, 0, 0}, Type{BaseType::I64, 0, 0}}, false, true, {}};
@@ -235,6 +245,17 @@ void CodeGenerator::collect() {
     functions_["Pow"] = FunctionInfo{
         Type{BaseType::F64, 0, 0},
         {Type{BaseType::F64, 0, 0}, Type{BaseType::F64, 0, 0}}, false, true, {}};
+    for (const char* name : {"Tan", "Asin", "Acos", "Atan", "Sinh", "Cosh", "Tanh",
+                             "Exp", "Log", "Log10", "Log2", "Fabs", "Floor",
+                             "Ceil", "Round", "Trunc", "Cbrt"}) {
+        functions_[name] = FunctionInfo{Type{BaseType::F64, 0, 0},
+                                        {Type{BaseType::F64, 0, 0}}, false, true, {}};
+    }
+    for (const char* name : {"Atan2", "Fmod", "Hypot"}) {
+        functions_[name] = FunctionInfo{
+            Type{BaseType::F64, 0, 0},
+            {Type{BaseType::F64, 0, 0}, Type{BaseType::F64, 0, 0}}, false, true, {}};
+    }
 
     for (const auto& function : program_.functions) {
         if (functions_.count(function->name) != 0) {
@@ -1982,11 +2003,13 @@ std::string CodeGenerator::generate() {
     out << "default rel\n\n";
     std::unordered_set<std::string> externs = {
         "Printf", "Print", "PutS", "PutI64", "PutChar", "PutChars", "Malloc",
-        "MAlloc", "ReAlloc", "Free", "Exit",
+        "MAlloc", "CAlloc", "ReAlloc", "Free", "Exit",
         "StrLen", "StrCpy", "StrNCpy", "StrCmp", "StrNCmp", "StrCat", "StrChr",
-        "StrStr", "StrDup", "StrUpper", "StrLower", "MemCpy", "MemSet", "MemCmp",
-        "AtoI", "AtoF", "SPrint", "MSize", "AbsI64", "MinI64", "MaxI64", "Sqrt",
-        "Sin", "Cos", "Pow"};
+        "StrStr", "StrDup", "StrUpper", "StrLower", "MemCpy", "MemMove", "MemSet",
+        "MemCmp", "AtoI", "AtoF", "SPrint", "MSize", "AbsI64", "MinI64", "MaxI64",
+        "Sqrt", "Sin", "Cos", "Pow", "Tan", "Asin", "Acos", "Atan", "Atan2",
+        "Sinh", "Cosh", "Tanh", "Exp", "Log", "Log10", "Log2", "Fabs", "Floor",
+        "Ceil", "Round", "Trunc", "Fmod", "Hypot", "Cbrt"};
     for (const auto& entry : functions_) {
         if (!entry.second.defined && entry.second.asm_name.empty()) {
             externs.insert(entry.first);

@@ -11,6 +11,16 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# libholyc is authored in HolyC and embedded into the compiler, so every
+# program is compiled against the same standard library.
+set(HOLYCC_LIB_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/lib/libholyc.HC)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${HOLYCC_LIB_SOURCE})
+file(READ ${HOLYCC_LIB_SOURCE} HOLYCC_LIB_TEXT)
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libholyc_source.hpp.in
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/libholyc_source.hpp
+    @ONLY)
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
@@ -27,6 +37,7 @@ target_include_directories(holycc_core PUBLIC
 
 add_executable(holycc src/main.cpp)
 target_link_libraries(holycc PRIVATE holycc_core)
+target_include_directories(holycc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set(HOLYCC_WARNINGS -Wall -Wextra -Wpedantic -Wshadow)

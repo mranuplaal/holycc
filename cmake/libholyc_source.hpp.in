@@ -1,0 +1,10 @@
+#pragma once
+
+namespace holycc {
+
+// Generated from lib/libholyc.HC by CMake.
+inline constexpr const char* kLibholycSource = R"LIBHOLYC(
+@HOLYCC_LIB_TEXT@
+)LIBHOLYC";
+
+} // namespace holycc
